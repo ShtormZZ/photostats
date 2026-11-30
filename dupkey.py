@@ -15,8 +15,6 @@ if the check says "you already have this file" and the interface then does not c
 it as a copy, neither answer can be trusted.
 """
 
-import sqlite3
-
 # What identifies a copy of a file. Name and size are not enough: two different
 # frames can easily match on both — one camera repeats file names, and the size
 # of a JPEG is dictated by the subject and lands on the same byte count more
@@ -52,30 +50,37 @@ def dup_key(alias="", by_sig=False):
     return name_key(alias)
 
 
+def _photo_columns(con):
+    return {row[1].lower() for row in con.execute("PRAGMA table_info(photos)")}
+
+
+def _available_where(columns):
+    return "missing = 0" if "missing" in columns else "1"
+
+
 def available_where(con):
     """Compatibility with catalogues read without running migrations."""
-    return ("missing = 0" if any(row[1] == "missing" for row in
-                                 con.execute("PRAGMA table_info(photos)")) else "1")
+    return _available_where(_photo_columns(con))
 
 
 def sigs_complete(con, visible_only=False):
     """Does every photo have a signature?
 
-    A database from an earlier version does not know the sig column yet. That is
-    not an error and no reason to fall over: it means the signature pass was never
-    run, and the name stays the key.
+    A legacy photos table can lack the sig column, so the name stays the key.
+    Database errors propagate so callers can report a failed read.
 
     The interface checks visible photos; folder checks include physical RAW
     companions too. An unsigned hidden file must not change the JPG duplicate rule.
     """
-    table = "visible_photos" if visible_only else "photos"
-    try:
-        present = available_where(con)
-        any_files, unsigned = con.execute(
-            f"SELECT EXISTS (SELECT 1 FROM {table} WHERE {present}), "
-            f"EXISTS (SELECT 1 FROM {table} WHERE {present} AND sig IS NULL)").fetchone()
-    except sqlite3.OperationalError:
+    columns = _photo_columns(con)
+    # An empty result means the table is missing. Let the query report that error.
+    if columns and "sig" not in columns:
         return False
+    table = "visible_photos" if visible_only else "photos"
+    present = _available_where(columns)
+    any_files, unsigned = con.execute(
+        f"SELECT EXISTS (SELECT 1 FROM {table} WHERE {present}), "
+        f"EXISTS (SELECT 1 FROM {table} WHERE {present} AND sig IS NULL)").fetchone()
     return bool(any_files and not unsigned)
 
 

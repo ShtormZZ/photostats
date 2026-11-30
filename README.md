@@ -261,9 +261,10 @@ and Rescan folders keeps it when a move is matched.
 Select the folders to check in the launcher and click **Rescan folders**.
 Review the old and new paths and press **Apply changes**. A match uses the same
 rule as **Check a folder**. A new copy gets its own record if the original remains
-at its old path. Ambiguous matches and unreadable folders are listed in the
-report. Conflicts are left for another rescan. The optional **Apply changes
-automatically after rescan** checkbox applies the actions listed in the report.
+at its old path. The report lists ambiguous matches and unreadable files or
+folders. Conflicts are left for another rescan, and verified changes can still
+be applied. The optional **Apply changes automatically after rescan** checkbox
+applies the actions listed in the report.
 After you apply the rescan, files marked missing disappear from web results and
 exports, and files found at their original paths reappear. Until you apply a
 rescan, a file deleted outside photostats can still appear in the catalogue.
@@ -446,34 +447,35 @@ ID breaking ties. Date order changes the order of days only. Days without
 matching dated photos are skipped.
 
 **View → Portfolio** gives photos the full page width in one continuous mosaic.
-Each day is marked by a plain date tile the size of an ordinary photo, without
-buttons. The date tiles follow the selected day order. Each date tile and its
-photos form one connected area. Neighboring days share space around large
-photos, so part of one day can continue below the start of the next. A thin,
-muted outline in the gaps traces each day's area. Its color is stable for the
-same date.
-The browser sorts three separate groups within each day in the order **5+**,
-**five stars**, then all remaining photos (including bad and unrated), each by
-capture time and photo ID. All tiles align to a grid of standard squares.
-The first two groups use **3×4** cells for portraits, **4×3** for other
-frames, and **4×2** for horizontal photos at 16:9 or wider. **4×4** takes
+By default, ordinary square tiles fill each row from left to right, including
+at day boundaries. Ratings appear on the tiles and comments are available in
+the photo card. **Show dates** adds a square date tile for each day.
+**Show day borders** draws a thin, muted outline in a stable color for each day.
+**Show big pics** enables larger tiles. All three options start unchecked.
+Within each day, ordinary tiles and photo card navigation follow capture time
+from earliest to latest, with ties resolved by photo ID. With large tiles enabled,
+neighboring days can share space around large photos. Large tiles can move left
+within their starting row. A preceding strip of ordinary photos from the same
+day can move to the right of the large tile in capture order.
+Neighboring large tiles of equal dimensions can sit side by side in that row.
+With **Show big pics** enabled, photos rated **5+** or **five stars** use
+**3×4** cells for portraits, **4×3** for other frames, and **4×2** for horizontal
+photos at 16:9 or wider. **4×4** takes
 priority when the centre is **very sharp** and the edges are **soft** or
 **very soft**, based on the Statistics sharpness bands. Aspect ratio
 determines the size when a sharpness measurement is missing. All thumbnails
 fill their tiles with a centred crop. Portfolio uses the Timeline tile size
 to choose how many columns fit, then adjusts the squares to fill the available
-width. Narrow windows show at least four columns. Only 5+ and five-star images show comments over
-the bottom of the image. No RAW, rating or annotation
-badges appear on Portfolio photos; the usual photo card and hover information remain available.
-Within a day, ordinary squares follow the photo order along rows and continue
-beside or below the tiles already placed for that day. The overlay keeps the
-mosaic at the same height when a comment is added.
-Portfolio fills remaining gaps, including the end of the final row, with blank
+width. Narrow windows show at least four columns. When **Show big pics** is
+enabled, comments appear over the bottom of 5+ and five-star photos and rating
+badges are hidden. The overlay keeps the mosaic at the same height when a
+comment is added.
+With **Show big pics** enabled, Portfolio fills remaining gaps with blank
 squares the size of an ordinary photo. Each square blends stored colors from
 nearby photos or uses 50% gray (`#808080`) when no nearby color is available.
-With **15 per day** enabled, Portfolio shows exactly 15 highlights per matching
-day, or every match in a shorter day. The date tile sits outside that limit. There is no
-**Show all** button or day action in Portfolio. Turn the limit off to load all
+With **15 per day** enabled, Portfolio selects up to 15 highlights per day by
+rating and packs them by the same rules. The date tile sits outside that limit.
+There is no **Show all** button or day action in Portfolio. Turn the limit off to load all
 matching photos automatically. Resizing changes placement, not the selection.
 Switching views keeps the filters and scroll anchor. Timeline retains its day
 actions and Show all control; an expanded Timeline day still respects the limit
@@ -516,14 +518,16 @@ between newest and oldest first and remembers its existing browser setting.
 pages or using Back keeps the current Timeline filters and scroll position.
 Dates come from EXIF or the file date; files without usable dates are omitted.
 
-Hover over a thumbnail for its filename, date, camera model, lens, one line with
+Hover over a thumbnail in Timeline or Portfolio for its filename, capture date
+and time, camera model, lens, one line with
 focal length/aperture/ISO/shutter speed, tags and comment. Separate tag and
 comment-bubble badges at the bottom right, opposite the rating, indicate each
 annotation independently; both appear when both are present. Empty Lens, Tags and
 Comment rows are omitted; other missing shooting metadata is shown as a dash.
 Tooltip data arrives with Timeline records, with no request
 on hover; saving tags or comments updates the tooltip and badges, including cached
-days and the collapsed highlight selection.
+days and the collapsed highlight selection. The capture date and time is the
+first item in the photo card and is also available when date tiles are hidden.
 
 **Add tags** under a day's date opens a tag picker with search and new-tag entry.
 Press **OK** to add the selected tags to every photo matching the current Timeline

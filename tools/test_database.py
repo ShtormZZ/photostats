@@ -3,18 +3,22 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Database regressions over disposable fixtures: python tools/test_database.py."""
 
+import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import ExitStack, closing
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app
 import db_schema as schema
+import dupkey
 import jobs
 import scan
 from tools.db_benchmark import DISTRIBUTIONS, synthetic
@@ -42,6 +46,165 @@ class DatabaseTests(unittest.TestCase):
         con = schema.connect(self.path)
         self.addCleanup(con.close)
         return con
+
+    def scan_cli(self, *args, database=None):
+        return subprocess.run(
+            [sys.executable, "-B", "scan.py", "--db", str(database or self.path), *map(str, args)],
+            cwd=Path(__file__).resolve().parents[1], capture_output=True, encoding="utf-8",
+            errors="replace", timeout=30)
+
+    def wait_for(self, condition, message):
+        deadline = time.monotonic() + 10
+        while not condition():
+            if time.monotonic() >= deadline:
+                self.fail(message)
+            time.sleep(0.02)
+
+    def test_only_one_process_can_start_a_pass(self):
+        folder = self.path.parent
+        start, entered, release = (folder / name for name in ("start", "entered", "release"))
+        ready = [folder / "ready1", folder / "ready2"]
+        worker = """
+import sys
+import time
+from pathlib import Path
+import jobs
+
+db, ready, start, entered, release = map(Path, sys.argv[1:])
+ready.touch()
+while not start.exists():
+    time.sleep(0.02)
+try:
+    with jobs.Job(db, "exif"):
+        entered.touch()
+        while not release.exists():
+            time.sleep(0.02)
+except jobs.JobConflict as exc:
+    print(exc)
+    sys.exit(1)
+"""
+        with ExitStack() as stack:
+            try:
+                contenders = [
+                    stack.enter_context(subprocess.Popen(
+                        [sys.executable, "-B", "-c", worker, str(self.path),
+                         str(marker), str(start), str(entered), str(release)],
+                        cwd=Path(__file__).resolve().parents[1],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8"))
+                    for marker in ready
+                ]
+                self.wait_for(lambda: all(marker.exists() for marker in ready),
+                              "both contenders did not reach the starting gate")
+                start.touch()
+                self.wait_for(lambda: any(proc.poll() is not None for proc in contenders),
+                              "neither contender rejected the concurrent launch")
+                self.assertCountEqual([proc.poll() for proc in contenders], [None, 1])
+                self.wait_for(entered.exists, "winning contender did not register its job")
+                with closing(sqlite3.connect(self.path)) as con:
+                    self.assertEqual(con.execute("SELECT kind, state FROM jobs").fetchall(),
+                                     [("exif", "running")])
+                release.touch()
+                for proc in contenders:
+                    stdout, stderr = proc.communicate(timeout=10)
+                    self.assertEqual(stderr, "")
+                    if proc.returncode == 1:
+                        self.assertIn("already running", stdout)
+                self.assertCountEqual([proc.returncode for proc in contenders], [0, 1])
+            finally:
+                start.touch()
+                release.touch()
+
+    def test_stale_live_pass_blocks_writers_but_not_readers_or_other_catalogues(self):
+        archive = self.path.parent / "photos"
+        archive.mkdir()
+        preview = self.path.parent / "preview.json"
+        with patch.object(jobs, "HEARTBEAT", 60), jobs.Job(self.path, "exif") as leader:
+            con = self.connect()
+            initial_revision = con.execute("SELECT revision FROM db_state").fetchone()
+            with con:
+                con.execute("UPDATE jobs SET beat = ? WHERE id = ?",
+                            (time.time() - jobs.STALE - 5, leader.id))
+            self.assertEqual(jobs.latest(con)["state"], "stopped")
+            for args in (("--check-dups", archive), ("--rescan-plan", preview, archive)):
+                result = self.scan_cli(*args)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for args in ((archive,), ("--hash-only",), ("--colors-only",),
+                         ("--apply-rescan", preview)):
+                with self.subTest(args=args):
+                    result = self.scan_cli(*args)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertRegex(result.stdout, r"already running.*Reading EXIF \(started \d{4}-")
+                    self.assertEqual(result.stderr, "")
+            self.assertEqual(con.execute("SELECT revision FROM db_state").fetchone(), initial_revision)
+            self.assertEqual(con.execute("SELECT kind, state FROM jobs").fetchall(),
+                             [("exif", "running")])
+            other = self.scan_cli(archive, database=self.path.with_name("other.db"))
+            self.assertEqual(other.returncode, 0, other.stdout + other.stderr)
+
+    def test_pass_can_resume_after_process_death_and_stale_heartbeat(self):
+        ready = self.path.with_suffix(".ready")
+        child_ready = self.path.with_suffix(".child")
+        worker = """
+import os
+import sys
+from pathlib import Path
+import jobs
+
+with jobs.Job(sys.argv[1], "images"):
+    if hasattr(os, "fork") and os.fork() == 0:
+        Path(sys.argv[3]).touch()
+        sys.stdin.read()
+        os._exit(0)
+    Path(sys.argv[2]).touch()
+    sys.stdin.read()
+"""
+        with subprocess.Popen([sys.executable, "-B", "-c", worker, str(self.path),
+                               str(ready), str(child_ready)],
+                              cwd=Path(__file__).resolve().parents[1], stdin=subprocess.PIPE) as owner:
+            self.wait_for(lambda: ready.exists() or owner.poll() is not None,
+                          "owner did not start")
+            self.assertTrue(ready.exists())
+            if hasattr(os, "fork"):
+                self.wait_for(child_ready.exists, "forked worker did not start")
+            owner.kill()
+            owner.wait(timeout=10)
+
+            def lock_released():
+                try:
+                    with jobs._lock_catalogue(self.path):
+                        return True
+                except jobs.JobConflict:
+                    return False
+
+            # Windows can finish tearing down file handles just after wait()
+            # returns. Check the lock directly before testing the stale row.
+            self.wait_for(lock_released, "the killed process still holds the catalogue lock")
+            with self.assertRaisesRegex(jobs.JobConflict, "Analysing images"):
+                with jobs.Job(self.path, "sign"):
+                    self.fail("a new pass started while the old status was fresh")
+
+            con = self.connect()
+            beat = time.time() - jobs.STALE - 5
+            with con:
+                con.execute("UPDATE jobs SET beat = ? WHERE kind = 'images'", (beat,))
+            with jobs.Job(self.path, "sign"):
+                self.assertEqual(con.execute(
+                    "SELECT kind, state, finished FROM jobs ORDER BY id").fetchall(),
+                    [("images", "stopped", beat), ("sign", "running", None)])
+
+    def test_combined_scan_keeps_separate_job_statuses(self):
+        from PIL import Image
+
+        archive = self.path.parent / "combined"
+        archive.mkdir()
+        Image.new("RGB", (96, 96), "red").save(archive / "frame.jpg")
+        result = self.scan_cli(archive, "--min-size", 0, "--hash", "--colors")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        con = self.connect()
+        self.assertEqual(con.execute("SELECT kind, state FROM jobs ORDER BY id").fetchall(),
+                         [("exif", "done"), ("sign", "done"), ("images", "done")])
+        self.assertEqual(con.execute("SELECT sig IS NOT NULL, color IS NOT NULL FROM photos").fetchall(),
+                         [(1, 1)])
 
     def legacy(self, era):
         con = self.connect()
@@ -243,22 +406,274 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 0)
 
     def test_request_connections_close_on_success_and_abort(self):
-        schema.open_database(self.path).close()
+        with closing(schema.open_database(self.path)) as con, con:
+            con.execute("INSERT INTO photos(path) VALUES ('fixture.jpg')")
         opened = []
+
         def connect():
             con = schema.connect(self.path)
             con.row_factory = sqlite3.Row
             opened.append(con)
             return con
+
         with patch.object(app, "db", connect):
             client = app.app.test_client()
-            for url, status in (("/api/stats", 200), ("/api/db/diagnostics", 200),
+            for url, status in (("/api/stats?dup=has+duplicates", 200),
+                                ("/api/stats?day=2020-02-30", 400),
+                                ("/api/geo?dup=has+duplicates", 200),
+                                ("/api/directories", 200), ("/api/db/diagnostics", 200),
                                 ("/api/timeline/day?day=2020-01-01&photo=42", 404)):
-                self.assertEqual(client.get(url).status_code, status)
-        self.assertGreaterEqual(len(opened), 3)
-        for con in opened:
-            with self.assertRaises(sqlite3.ProgrammingError):
-                con.execute("SELECT 1")
+                with self.subTest(url=url):
+                    opened.clear()
+                    self.assertEqual(client.get(url).status_code, status)
+                    self.assertEqual(len(opened), 1)
+                    with self.assertRaises(sqlite3.ProgrammingError):
+                        opened[0].execute("SELECT 1")
+
+    def test_stats_and_geo_keep_their_snapshot_during_a_scan_commit(self):
+        with closing(schema.open_database(self.path, maintenance=False)) as writer:
+            if writer.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+                self.skipTest("A writer can commit during a read snapshot in WAL mode")
+
+            def insert(path, sig=None):
+                writer.execute(
+                    "INSERT INTO photos(path, filename, size, brand, lat, lon, sig)"
+                    " VALUES (?, 'copy.jpg', 10, 'Fixture', 55, 37, ?)", (path, sig),
+                )
+
+            client = app.app.test_client()
+            for endpoint, statement in (("/api/stats", "PRAGMA table_info(photos)"),
+                                        ("/api/geo", "GROUP BY gy, gx")):
+                with self.subTest(endpoint=endpoint):
+                    with writer:
+                        writer.execute("DELETE FROM photos")
+                        insert("first.jpg")
+                        insert("second.jpg")
+                    committed = False
+
+                    def commit_during_read(sql):
+                        nonlocal committed
+                        if not committed and statement in sql:
+                            with writer:
+                                writer.execute("UPDATE photos SET sig = path")
+                                insert("third.jpg", "third.jpg")
+                            committed = True
+
+                    def connect():
+                        reader = schema.connect(self.path)
+                        reader.row_factory = sqlite3.Row
+                        reader.set_trace_callback(commit_during_read)
+                        return reader
+
+                    url = endpoint + "?dup=has+duplicates"
+                    with patch.object(app, "DB_PATH", self.path), patch.object(app, "db", connect):
+                        during = client.get(url)
+                        after = client.get(url)
+                    self.assertTrue(committed)
+                    self.assertEqual((during.status_code, after.status_code), (200, 200))
+                    self.assertEqual((during.json["total"], after.json["total"]), (2, 0))
+                    if endpoint == "/api/stats":
+                        self.assertEqual(during.json["charts"]["brand"][0]["v"], 2)
+                        self.assertEqual((during.json["dupGroups"], after.json["dupGroups"]), (1, 0))
+                        self.assertEqual((during.json["totalAll"], after.json["totalAll"]), (2, 3))
+                    else:
+                        self.assertEqual((during.json["shown"], after.json["shown"]), (2, 0))
+                        self.assertEqual((during.json["allPhotos"], after.json["allPhotos"]), (2, 3))
+
+    def test_duplicate_chart_excludes_unknown_keys(self):
+        with closing(schema.open_database(self.path)) as con, con:
+            con.executemany("INSERT INTO photos(path, filename, size) VALUES (?, ?, ?)", [
+                ("a/copy.jpg", "copy.jpg", 10),
+                ("b/copy.jpg", "copy.jpg", 10),
+                ("unique.jpg", "unique.jpg", 20),
+                ("unknown.jpg", "unknown.jpg", None),
+            ])
+        with patch.object(app, "DB_PATH", str(self.path)):
+            response = app.app.test_client().get("/api/stats")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["total"], 4)
+        counts = {item["k"]: item["v"] for item in response.json["charts"]["dup"]}
+        self.assertEqual(counts, {"has duplicates": 2, "no duplicates": 1})
+
+    def test_signature_rule_supports_legacy_schema_but_requires_photo_table(self):
+        with closing(sqlite3.connect(":memory:")) as con:
+            with self.assertRaisesRegex(sqlite3.OperationalError, "no such table: photos"):
+                dupkey.sigs_complete(con)
+            con.execute("CREATE TABLE photos (path TEXT)")
+            con.execute("INSERT INTO photos VALUES ('legacy.jpg')")
+            self.assertFalse(dupkey.sigs_complete(con))
+            con.execute("ALTER TABLE photos ADD COLUMN SIG TEXT")
+            self.assertFalse(dupkey.sigs_complete(con))
+            con.execute("UPDATE photos SET sig = 'signed'")
+            self.assertTrue(dupkey.sigs_complete(con))
+
+    def test_signature_rule_propagates_database_lock(self):
+        with closing(sqlite3.connect(self.path, timeout=0)) as writer, \
+                closing(sqlite3.connect(self.path, timeout=0)) as reader:
+            writer.execute("PRAGMA journal_mode = DELETE")
+            with writer:
+                writer.execute("CREATE TABLE photos (sig TEXT)")
+                writer.execute("INSERT INTO photos VALUES ('signed')")
+            self.assertTrue(dupkey.sigs_complete(reader))
+
+            writer.execute("BEGIN EXCLUSIVE")
+            try:
+                with self.assertRaisesRegex(sqlite3.OperationalError, "database is locked"):
+                    dupkey.sigs_complete(reader)
+            finally:
+                writer.rollback()
+            self.assertTrue(dupkey.sigs_complete(reader))
+
+    def test_stats_cache_revalidates_and_refreshes_after_rating_change(self):
+        with closing(schema.open_database(self.path, maintenance=False)) as con, con:
+            con.execute("INSERT INTO photos(id, path, taken) VALUES (1, 'photo.jpg', '2020-01-01 12:00:00')")
+        statements = []
+
+        def connect():
+            con = schema.connect(self.path)
+            con.row_factory = sqlite3.Row
+            con.set_trace_callback(statements.append)
+            return con
+
+        revision_query = "SELECT revision FROM db_state WHERE id = 1"
+        with patch.object(app, "DB_PATH", self.path), patch.object(app, "db", connect):
+            client = app.app.test_client()
+            cold = client.get("/api/stats?day=2020-01-01&eq=1")
+            self.assertTrue(any("GROUP BY" in sql for sql in statements))
+            self.assertEqual(cold.status_code, 200)
+            self.assertEqual(cold.headers["Cache-Control"], "private, no-cache")
+            etag = cold.headers["ETag"]
+            self.assertEqual(cold.json["charts"]["rating"], [])
+
+            url = "/api/stats?eq=1&day=2020-01-01"
+            statements.clear()
+            warm = client.get(url)
+            self.assertEqual((warm.status_code, warm.data, warm.headers["ETag"]), (200, cold.data, etag))
+            self.assertEqual([sql for sql in statements if sql.startswith("SELECT")], [revision_query])
+
+            for method, validator in (("GET", etag), ("GET", f'"other", W/{etag}'),
+                                      ("GET", "*"), ("HEAD", etag)):
+                with self.subTest(method=method, validator=validator):
+                    statements.clear()
+                    reply = client.open(url, method=method, headers={"If-None-Match": validator})
+                    self.assertEqual((reply.status_code, reply.data, reply.headers["ETag"]), (304, b"", etag))
+                    self.assertEqual(reply.headers["Cache-Control"], "private, no-cache")
+                    self.assertEqual([sql for sql in statements if sql.startswith("SELECT")], [revision_query])
+
+            self.assertEqual(client.post("/api/mark/1?value=great").status_code, 200)
+            fresh = client.get(url, headers={"If-None-Match": etag})
+            self.assertEqual(fresh.status_code, 200)
+            self.assertNotEqual(fresh.headers["ETag"], etag)
+            self.assertEqual([item["k"] for item in fresh.json["charts"]["rating"]], ["great"])
+
+    def test_stats_cache_respects_repeated_value_order_and_response_context(self):
+        with closing(schema.open_database(self.path, maintenance=False)) as con, con:
+            con.executemany("INSERT INTO photos(path, taken) VALUES (?, ?)", [
+                ("first.jpg", "2020-01-01 12:00:00"), ("second.jpg", "2020-01-01 13:00:00"),
+                ("third.jpg", "2020-01-02 12:00:00"),
+            ])
+        first = "/api/stats?day=2020-01-01&day=2020-01-02"
+        reversed_days = "/api/stats?day=2020-01-02&day=2020-01-01"
+        with patch.object(app, "DB_PATH", self.path), patch.object(app, "LOOPBACK_ONLY", True):
+            client = app.app.test_client()
+            local = client.get(first, environ_overrides={"REMOTE_ADDR": "127.0.0.1"})
+            headers = {"If-None-Match": local.headers["ETag"]}
+            reversed_reply = client.get(reversed_days, headers=headers)
+            self.assertEqual((local.json["total"], reversed_reply.status_code, reversed_reply.json["total"]), (2, 200, 1))
+            remote = client.get(first, headers=headers, environ_overrides={"REMOTE_ADDR": "192.168.1.2"})
+            self.assertEqual(remote.status_code, 200)
+            self.assertTrue(local.json["files"])
+            self.assertFalse(remote.json["files"])
+            with patch.object(app, "MIN_YEAR", local.json["yearRange"][0] + 1):
+                different_years = client.get(first, headers=headers)
+            self.assertEqual(different_years.status_code, 200)
+            self.assertNotEqual(different_years.json["yearRange"], local.json["yearRange"])
+            invalid = client.get("/api/stats?day=bad&day=2020-01-01", headers={"If-None-Match": "*"})
+            self.assertEqual(invalid.status_code, 400)
+
+    def test_catalogue_caches_share_counts_and_refresh_directories(self):
+        with closing(schema.open_database(self.path, maintenance=False)) as con, con:
+            con.executemany("INSERT INTO photos(path, folder, camera, lat, lon) VALUES (?, 'archive', 'A', ?, ?)", [
+                ("one.jpg", 55, 37), ("two.jpg", 56, None), ("three.jpg", None, None),
+            ])
+        statements = []
+
+        def connect():
+            con = schema.connect(self.path)
+            con.row_factory = sqlite3.Row
+            con.set_trace_callback(statements.append)
+            return con
+
+        all_photos = "SELECT COUNT(*) FROM visible_photos AS photos"
+        with_geo = all_photos + " WHERE lat IS NOT NULL"
+        with patch.object(app, "DB_PATH", self.path), patch.object(app, "db", connect):
+            client = app.app.test_client()
+            self.assertEqual(client.get("/api/stats?camera=A").json["totalAll"], 3)
+            self.assertIn(all_photos, statements)
+            statements.clear()
+            geo = client.get("/api/geo?level=1").json
+            self.assertEqual((geo["total"], geo["withGeo"], geo["allPhotos"]), (1, 2, 3))
+            self.assertIn(with_geo, statements)
+            self.assertNotIn(all_photos, statements)
+            statements.clear()
+            self.assertEqual(client.get("/api/geo?level=3").json["withGeo"], 2)
+            self.assertTrue(any("GROUP BY gy, gx" in sql for sql in statements))
+            self.assertNotIn(with_geo, statements)
+            self.assertNotIn(all_photos, statements)
+
+            statements.clear()
+            directories = client.get("/api/directories")
+            self.assertTrue(any("GROUP BY folder" in sql for sql in statements))
+            statements.clear()
+            self.assertEqual(client.get("/api/directories?camera=ignored").data, directories.data)
+            self.assertFalse(any("GROUP BY folder" in sql for sql in statements))
+
+            with closing(schema.connect(self.path)) as con, con:
+                con.execute("INSERT INTO photos(path, folder, lat, lon) VALUES ('four.jpg', 'new', 55, 37)")
+            statements.clear()
+            geo = client.get("/api/geo?level=3").json
+            self.assertEqual((geo["total"], geo["withGeo"], geo["allPhotos"]), (2, 3, 4))
+            self.assertIn(with_geo, statements)
+            self.assertIn(all_photos, statements)
+            statements.clear()
+            self.assertEqual(client.get("/api/stats?camera=A").json["totalAll"], 4)
+            self.assertNotIn(all_photos, statements)
+            self.assertEqual(client.get("/api/directories").json["total"]["n"], 4)
+            self.assertTrue(any("GROUP BY folder" in sql for sql in statements))
+
+    def test_stats_cache_isolates_catalogues_with_equal_revisions(self):
+        other_path = self.path.with_name("other.db")
+        revisions = []
+        for path, camera in ((self.path, "First"), (other_path, "Second")):
+            with closing(schema.open_database(path, maintenance=False)) as con:
+                with con:
+                    con.execute("INSERT INTO photos(path, camera) VALUES ('one.jpg', ?)", (camera,))
+                revisions.append(schema.diagnostics(con)["revision"])
+        self.assertEqual(*revisions)
+
+        client = app.app.test_client()
+        with patch.object(app, "DB_PATH", self.path):
+            first = client.get("/api/stats")
+            self.assertEqual(first.json["charts"]["camera"][0]["k"], "First")
+        headers = {"If-None-Match": first.headers["ETag"]}
+        with patch.object(app, "DB_PATH", other_path):
+            other = client.get("/api/stats", headers=headers)
+            self.assertEqual(other.status_code, 200)
+            self.assertEqual(other.json["charts"]["camera"][0]["k"], "Second")
+
+        other_path.replace(self.path)
+        with patch.object(app, "DB_PATH", self.path):
+            replaced = client.get("/api/stats", headers=headers)
+            self.assertEqual((replaced.status_code, replaced.data), (200, other.data))
+
+    def test_lru_cache_keeps_recent_entries(self):
+        cache = app.LruCache(2)
+        cache.put("first", 0)
+        cache.put("second", 1)
+        self.assertEqual(cache.get("first"), 0)
+        cache.put("third", 2)
+        self.assertIsNone(cache.get("second"))
+        self.assertEqual((cache.get("first"), cache.get("third")), (0, 2))
 
     def test_timeline_distributions_preserve_seed_and_date_cursor(self):
         for distribution in DISTRIBUTIONS:

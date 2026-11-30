@@ -6,6 +6,28 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.18.0] — 2026-11-30
+
+- Portfolio starts with a continuous square grid in capture order. **Show dates**,
+  **Show day borders** and **Show big pics** can be enabled independently. Large
+  tiles pack around neighboring photos. Capture time is available in thumbnail
+  tooltips and at the top of the photo card.
+- Timeline and Portfolio prioritize visible thumbnails while scrolling. The
+  server can reuse cached previews and embedded thumbnails, and versioned
+  thumbnail URLs refresh when the source photo changes.
+- Rating, tag and comment edits stay in sync across Statistics, Timeline,
+  Portfolio and photo cards. Bulk tag edits refresh photos already loaded in the
+  browser.
+- Statistics uses a single database snapshot per request. Statistics responses
+  and folder totals are cached against the catalogue revision. The duplicate
+  rule reports database errors instead of interpreting them as unsigned photos.
+- **Rescan folders** reports unreadable paths and continues with verified
+  changes. An incomplete folder affects discovery in that branch. A file that
+  cannot be read defers only the moves it could make ambiguous.
+- Scan, signature and rescan writes use one writer per catalogue. Temporary
+  heartbeat write failures leave the job running, and a new run can recover
+  after an interrupted writer has exited.
+
 ## [1.17.1] — 2026-11-26
 
 - Find missing files through **Rescan folders**. Web requests use the saved

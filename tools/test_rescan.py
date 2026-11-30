@@ -3,13 +3,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,6 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import app
+import db_schema
+import rescan
+import scan
 
 
 class RescanTests(unittest.TestCase):
@@ -48,11 +53,29 @@ class RescanTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as con, con:
             return con.execute(sql, params).fetchall()
 
-    def preview(self, *roots):
+    def preview(self, *roots, in_process=False):
         self.sequence += 1
         path = self.base / f"plan{self.sequence}.json"
-        self.cli("--rescan-plan", path, *(roots or [self.archive]))
+        args = ("--rescan-plan", path, *(roots or [self.archive]))
+        if in_process:
+            argv = ["scan.py", "--db", str(self.db), "--min-size", "0", *map(str, args)]
+            output = StringIO()
+            with patch.object(sys, "argv", argv), redirect_stdout(output):
+                self.assertEqual(scan.main(), 0, output.getvalue())
+        else:
+            self.cli(*args)
         return path, json.loads(path.read_text(encoding="utf-8"))
+
+    def preview_without_reading(self, path):
+        real_open = open
+
+        def fail_open(file, *args, **kwargs):
+            if file == str(path):
+                raise PermissionError("injected open failure")
+            return real_open(file, *args, **kwargs)
+
+        with patch("builtins.open", side_effect=fail_open):
+            return self.preview(in_process=True)
 
     def annotate(self, path):
         pid, = self.sql("SELECT id FROM photos WHERE path=?", (str(path),))[0]
@@ -93,6 +116,159 @@ class RescanTests(unittest.TestCase):
         self.assertFalse(plan["actions"])
         self.cli("--apply-rescan", path)
         self.assertEqual(dict(self.sql("SELECT id, missing FROM photos")), {a_id: 0, b_id: 0})
+
+    def test_unreadable_new_file_does_not_block_other_additions(self):
+        kept = self.file("healthy/indexed.jpg")
+        self.cli(self.archive)
+        unreadable = self.file("locked/new.jpg")
+        added = self.file("healthy/new.jpg")
+
+        path, plan = self.preview_without_reading(unreadable)
+        self.assertEqual([(x["kind"], x["path"]) for x in plan["actions"]], [("add", str(added))])
+        self.assertTrue(any(str(unreadable) in error for error in plan["errors"]))
+        self.cli("--apply-rescan", path)
+        self.assertEqual({p for p, in self.sql("SELECT path FROM photos")}, {str(kept), str(added)})
+
+    def test_unreadable_unsigned_candidate_defers_only_its_move_group(self):
+        source = self.file("old/Twin.JPG")
+        independent = source.with_name("move.jpg")
+        gone = source.with_name("gone.jpg")
+        shutil.copy2(source, independent)
+        shutil.copy2(source, gone)
+        self.cli(self.archive)
+        source_id = self.annotate(source)
+        independent_id = self.annotate(independent)
+        added = self.file("healthy/new.jpg")
+        candidate = added.with_name(source.name)
+        moved = added.with_name("move.jpg")
+        source.rename(candidate)
+        independent.rename(moved)
+        gone.unlink()
+        locked = self.archive / "locked" / "twin.jpg"
+        locked.parent.mkdir()
+        shutil.copy2(candidate, locked)
+
+        path, plan = self.preview_without_reading(locked)
+        self.assertEqual([(x["kind"], x.get("path") or x["old"]) for x in plan["actions"]],
+                         [("add", str(added)), ("missing", str(gone)), ("move", str(moved))])
+        self.assertFalse(plan["conflicts"])
+        self.assertTrue(any(str(locked) in error for error in plan["errors"]))
+        self.cli("--apply-rescan", path)
+        self.assertEqual(self.sql("SELECT path, missing FROM photos WHERE id=?", (source_id,)),
+                         [(str(source), 0)])
+        self.assertEqual(self.sql("SELECT path, mark, comment FROM photos WHERE id=?", (independent_id,)),
+                         [(str(moved), "great", "keep this")])
+        self.assertEqual(self.sql("SELECT tag FROM photo_tags WHERE photo_id=?", (independent_id,)),
+                         [("review",)])
+        locked.unlink()
+        path, plan = self.preview()
+        self.assertEqual([(x["kind"], x["id"], x["path"]) for x in plan["actions"]],
+                         [("move", source_id, str(candidate))])
+        self.cli("--apply-rescan", path)
+        self.assertEqual(self.sql("SELECT path, mark, comment FROM photos WHERE id=?", (source_id,)),
+                         [(str(candidate), "great", "keep this")])
+
+    def test_signature_failures_defer_matching_sizes_only_for_new_paths(self):
+        source = self.file("old/ambiguous.jpg")
+        independent = self.file("old/unique.jpg")
+        independent.write_bytes(independent.read_bytes() + b"larger file" * 10)
+        known = self.file("known/update.jpg")
+        shutil.copyfile(independent, known)
+        self.cli(self.archive)
+        source.write_bytes(source.read_bytes() + b"one")
+        self.cli("--hash-only", "--hash-full")
+        self.assertNotEqual(self.sql("SELECT size FROM photos WHERE path=?", (str(source),)),
+                            [(source.stat().st_size,)])
+        known_stat = known.stat()
+        os.utime(known, ns=(known_stat.st_atime_ns, known_stat.st_mtime_ns + 2_000_000_000))
+        new_dir = self.archive / "new"
+        new_dir.mkdir()
+        candidate = new_dir / "candidate.jpg"
+        moved = new_dir / "moved.jpg"
+        source.rename(candidate)
+        independent.rename(moved)
+        unreadable = new_dir / "unsigned.jpg"
+        shutil.copyfile(candidate, unreadable)
+        added = new_dir / "same-size-different-content.jpg"
+        added.write_bytes(candidate.read_bytes()[:-3] + b"two")
+        real_sign = scan.file_sig
+
+        def fail_sign(job):
+            if job[1] in (str(unreadable), str(known)):
+                return job[0], None
+            return real_sign(job)
+
+        with patch.object(scan, "file_sig", side_effect=fail_sign):
+            path, plan = self.preview(in_process=True)
+        self.assertEqual(plan["rule"], "content signature")
+        self.assertEqual([(x["kind"], x["path"]) for x in plan["actions"]],
+                         [("add", str(added)), ("move", str(moved))])
+        for failed in (unreadable, known):
+            self.assertTrue(any(str(failed) in error and "signature" in error for error in plan["errors"]))
+        self.cli("--apply-rescan", path)
+        self.assertEqual(dict(self.sql("SELECT path, missing FROM photos")),
+                         {str(source): 0, str(known): 0, str(added): 0, str(moved): 0})
+
+    def test_file_stat_failure_excludes_its_branch_from_additions_and_missing_checks(self):
+        skipped = self.file("blocked/nested/deleted.jpg")
+        known = self.file("blocked/updated.jpg")
+        gone = self.file("blocked-sibling/deleted.jpg")
+        self.cli(self.archive)
+        skipped.unlink()
+        gone.unlink()
+        known.write_bytes(known.read_bytes() + b"updated")
+        unreadable = self.file("blocked/unreadable.jpg")
+        new_in_failed_dir = self.file("blocked/nested/new.jpg")
+        new_in_sibling = self.file("blocked-sibling/new.jpg")
+        real_stat = os.stat
+
+        def fail_stat(path, *args, **kwargs):
+            if path == str(unreadable):
+                raise PermissionError("injected stat failure")
+            return real_stat(path, *args, **kwargs)
+
+        with patch.object(os, "stat", side_effect=fail_stat):
+            path, plan = self.preview(new_in_failed_dir.parent, self.archive, in_process=True)
+        self.assertTrue(any(str(unreadable) in error for error in plan["errors"]))
+        self.assertNotIn(str(unreadable.parent), plan["directories"])
+        self.assertNotIn(str(new_in_failed_dir.parent), plan["directories"])
+        self.assertEqual([(x["kind"], x.get("path") or x["old"]) for x in plan["actions"]],
+                         [("add", str(new_in_sibling)), ("missing", str(gone)), ("update", str(known))])
+        self.file("blocked/another.jpg")
+        self.cli("--apply-rescan", path)
+        self.assertEqual(dict(self.sql("SELECT path, missing FROM photos")),
+                         {str(skipped): 0, str(known): 0, str(gone): 1, str(new_in_sibling): 0})
+
+    def test_directory_failures_keep_other_folders_in_scope(self):
+        not_walked = self.file("no-walk/deleted.jpg")
+        no_snapshot = self.file("no-state/deleted.jpg")
+        healthy = self.file("healthy/deleted.jpg")
+        self.cli(self.archive)
+        for file in (not_walked, no_snapshot, healthy):
+            file.unlink()
+        real_scandir = os.scandir
+        real_directory_state = rescan.directory_state
+
+        def fail_scandir(path):
+            if path == str(not_walked.parent):
+                raise PermissionError(13, "injected traversal failure", path)
+            return real_scandir(path)
+
+        def fail_directory_state(folder, db):
+            if folder == str(no_snapshot.parent):
+                raise PermissionError("injected snapshot failure")
+            return real_directory_state(folder, db)
+
+        with (patch.object(os, "scandir", side_effect=fail_scandir),
+              patch.object(rescan, "directory_state", side_effect=fail_directory_state)):
+            path, plan = self.preview(in_process=True)
+        for folder in (not_walked.parent, no_snapshot.parent):
+            self.assertTrue(any(str(folder) in error for error in plan["errors"]))
+            self.assertNotIn(str(folder), plan["directories"])
+        self.assertEqual([(x["kind"], x["old"]) for x in plan["actions"]], [("missing", str(healthy))])
+        self.cli("--apply-rescan", path)
+        self.assertEqual(dict(self.sql("SELECT path, missing FROM photos")),
+                         {str(not_walked): 0, str(no_snapshot): 0, str(healthy): 1})
 
     def test_missing_records_and_restore_are_scoped_to_accessible_folders(self):
         a = self.file("on/twin.jpg")
@@ -231,6 +407,16 @@ class RescanTests(unittest.TestCase):
         self.assertEqual([item["path"] for item in plan["actions"]], [str(new)])
         self.cli("--apply-rescan", path)
         self.assertEqual(self.sql("SELECT COUNT(*) FROM photos"), [(2,)])
+
+    def test_first_rescan_can_create_its_lock_in_the_scanned_folder(self):
+        self.db = self.archive / "catalogue.db"
+        with closing(db_schema.open_database(self.db)):
+            pass
+        new = self.file("first.jpg")
+        path, plan = self.preview()
+        self.assertEqual([item["path"] for item in plan["actions"]], [str(new)])
+        self.cli("--apply-rescan", path)
+        self.assertEqual(self.sql("SELECT path FROM photos"), [(str(new),)])
 
 
 if __name__ == "__main__":

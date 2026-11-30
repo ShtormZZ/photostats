@@ -31,10 +31,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app
 import raw_pairs
 from tools.test_timeline import make_fixture
-from flask import Response, request
+from flask import Response, jsonify, request
 from PIL import Image
 from werkzeug.serving import WSGIRequestHandler, make_server
 
+
+EARLY_SCRIPT = r"""
+<script>
+window.timelineTestErrors = [];
+window.addEventListener("error", e => window.timelineTestErrors.push(e.message));
+if (!sessionStorage.getItem("timeline-test-reload")){
+  const realFetch = window.fetch.bind(window);
+  const schedule = window.setTimeout.bind(window);
+  window.fetch = (url, options) => {
+    if (url !== "/api/job") return realFetch(url, options);
+    window.fetch = realFetch;
+    return Promise.resolve(new Response("<p>Scanner unavailable</p>", {status:500}));
+  };
+  window.setTimeout = (callback, delay, ...args) => {
+    if (callback.name !== "pollJob") return schedule(callback, delay, ...args);
+    window.firstJobRetry = {callback, delay};
+    window.setTimeout = schedule;
+    return 0;
+  };
+}
+</script>
+"""
 
 SCRIPT = r"""
 <script>
@@ -47,8 +69,10 @@ SCRIPT = r"""
     throw new Error("Timed out: " + name);
   };
   const settled = () => wait(() => photoTimeline.started && !photoTimeline.loading &&
-    !photoTimeline.error && !photoTimeline.updating.size && !photoTimeline.layoutFrame &&
+    !photoTimeline.error && !photoTimeline.updating.size && !photoTimeline.layoutFrame && !photoTimeline.resizeTimer &&
     !photoTimeline.days.some(d => d.allLoading), "Timeline settled");
+  const thumbsIdle = () => !activeThumbs.size && !thumbCacheReads && !photoTimeline.pendingRatios.size && !measuringThumbQueue.first &&
+    !(state.page === "timeline" && (photoTimeline.frame || thumbScrollTimer)) && !nextThumb();
   const change = (id, value) => {
     const input = $(id);
     if (input.type === "checkbox") input.checked = value; else input.value = value;
@@ -60,12 +84,43 @@ SCRIPT = r"""
     items.filter(it => it.mark === "bad")].flatMap(byTime);
   const ids = items => items.map(it => it.id);
   const inCaptureOrder = items => JSON.stringify(ids(items)) === JSON.stringify(ids(captureOrder(items)));
+  const portfolioOptions = () => ["portfolioShowBorders", "portfolioShowDates", "portfolioShowBigPics"].map($);
+  const cardTaken = () => {
+    const label = $("detail").querySelector("dl > :first-child"), value = label?.nextElementSibling;
+    return label?.textContent === "Taken" && value?.getClientRects().length ? value.textContent : null;
+  };
   const revealDay = async day => {
     const index = photoTimeline.days.indexOf(day);
     const top = $("timelineStage").getBoundingClientRect().top + scrollY;
     scrollTo(0, top + photoTimeline.offsets[index]); schedulePhotoTimeline();
     await wait(() => photoTimeline.mounted.has(day.day), "day mounted");
     return photoTimeline.mounted.get(day.day);
+  };
+  const countSteadyRenderWork = selector => {
+    const styles = new Set([...$("timelineStage").querySelectorAll(selector)].map(tile => tile.style));
+    const assign = Object.assign, rect = Element.prototype.getBoundingClientRect, load = loadTimelineDays;
+    const ended = photoTimeline.ended, work = {styles:0, stage:0, lateReads:0};
+    Object.assign = (target, ...sources) => {
+      if (styles.has(target)) work.styles++;
+      return assign(target, ...sources);
+    };
+    Element.prototype.getBoundingClientRect = function(){
+      if (this.id === "timelineStage") work.stage++;
+      if (this.id === "timelineFooter" || this.classList.contains("timeline-photos")) work.lateReads++;
+      return rect.call(this);
+    };
+    loadTimelineDays = () => {};
+    photoTimeline.ended = false;
+    try {
+      renderPhotoTimeline();
+      renderPhotoTimeline();
+    } finally {
+      photoTimeline.ended = ended;
+      loadTimelineDays = load;
+      Object.assign = assign;
+      Element.prototype.getBoundingClientRect = rect;
+    }
+    return work;
   };
   const finish = result => {
     const output = document.createElement("pre"); output.id = "timelineTestResult";
@@ -84,6 +139,7 @@ SCRIPT = r"""
         $("timelineRating").value === "good" && $("timelineUnrated").checked);
       check("Reload clears the extra filter and its option", !photoTimeline.extraType && !photoTimeline.extraValue &&
         $("timelineFilter").value === "" && $("timelineFilterSummary").getAttribute("aria-disabled") === "true");
+      check("Reload turns all Portfolio display options off", portfolioOptions().every(input => !input.checked));
       check("No horizontal overflow", document.documentElement.scrollWidth <= innerWidth + 1);
       return finish({ok:true, checks, errors:window.timelineTestErrors});
     }
@@ -91,6 +147,185 @@ SCRIPT = r"""
       photoTimeline.days.every(day => day.expanded));
     check("Show all is hidden without a daily limit", [...document.querySelectorAll(".timeline-toggle-all")].every(b => b.hidden));
     check("No horizontal overflow", document.documentElement.scrollWidth <= innerWidth + 1);
+
+    check("Initial scanner failure leaves Timeline usable and schedules a retry",
+      !$("job").hidden && $("job").textContent.includes("Scanner status unavailable") &&
+      window.firstJobRetry?.delay === 15000 && photoTimeline.days.length > 0);
+    await window.firstJobRetry.callback();
+    check("Scanner polling recovers after the failed initial request", $("job").hidden);
+
+    const fetchAPI = window.fetch.bind(window);
+    const htmlError = () => new Response("<p>Server error</p>", {status:500, headers:{"Content-Type":"text/html"}});
+    const failures = new Map([["/api/stats", htmlError]]);
+    window.fetch = (url, options) => {
+      const failure = failures.get(new URL(url, location.origin).pathname);
+      return failure ? Promise.resolve().then(() => failure(options)) : fetchAPI(url, options);
+    };
+    $("pageStats").click();
+    await wait(() => !$("statsLoadStatus").hidden, "initial Statistics error");
+    check("Initial HTML error replaces the Statistics loading state",
+      $("tally").textContent === "Statistics unavailable" && $("statsError").textContent.includes("HTTP 500") &&
+      !$("statsError").textContent.includes("Previous") && !$("statsError").querySelector("p"));
+    check("Statistics error and Retry fit the viewport", $("statsLoadStatus").scrollWidth <= $("statsLoadStatus").clientWidth);
+    failures.delete("/api/stats");
+    $("statsRetry").click();
+    await wait(() => state.statsLoaded && $("statsLoadStatus").hidden && !ctl.selection, "Statistics retry");
+
+    const tallyBeforeFailure = $("tally").textContent;
+    const loadedBeforeFailure = state.loadedAt;
+    state.jobNow = 100;
+    failures.set("/api/stats", () => new Response("{broken", {headers:{"Content-Type":"application/json"}}));
+    failures.set("/api/geo", () => new Response("<p>Unexpected page</p>", {headers:{"Content-Type":"text/html"}}));
+    failures.set("/api/random", () => { throw new TypeError("Network unavailable"); });
+    failures.set("/api/timeline", htmlError);
+    failures.set("/api/folders", htmlError);
+    $("viewFolders").click();
+    toggleFilter("camera", "Camera 00");
+    await wait(() => ["statsError", "geoBodyError", "stripError", "tlCameraError", "listError"]
+      .every(id => $(id).textContent), "failed Statistics panels");
+    check("Malformed JSON marks Statistics as stale and preserves the last successful load time",
+      $("statsError").textContent.includes("Invalid JSON") &&
+      $("statsError").textContent.includes("Previous statistics") &&
+      $("tally").textContent === tallyBeforeFailure && state.loadedAt === loadedBeforeFailure);
+    check("Selection, map, random photos and camera timeline show their own load errors",
+      $("listError").textContent.includes("folder list") && $("geoBodyError").textContent.includes("Expected JSON") &&
+      $("stripError").textContent.includes("random photos") && $("tlCameraError").textContent.includes("HTTP 500") &&
+      !$("tlCameraError").textContent.includes("Previous"));
+    failures.clear();
+    $("statsRetry").click();
+    await wait(() => state.statsLoaded && ["statsError", "geoBodyError", "stripError", "tlCameraError", "listError"]
+      .every(id => !$(id).textContent), "Statistics panels recover");
+    check("Retry reloads the active filter and clears its errors",
+      picked("camera")[0] === "Camera 00" && $("tlCameraNote").textContent === "Camera 00" && state.loadedAt === 100);
+
+    let deliverObsoleteError, supersededSignal;
+    failures.set("/api/stats", options => new Promise(resolve => {
+      supersededSignal = options.signal;
+      deliverObsoleteError = () => resolve(htmlError());
+    }));
+    const obsoleteStats = load();
+    await wait(() => deliverObsoleteError, "superseded Statistics request held");
+    failures.clear();
+    state.filters = {};
+    setView("files", false);
+    await load();
+    deliverObsoleteError();
+    await obsoleteStats;
+    check("A cancelled filter request cannot replace newer Statistics with an error",
+      supersededSignal.aborted && state.statsLoaded && $("statsLoadStatus").hidden);
+
+    await wait(() => !ctl.selection && listItems.length, "photo list for failed edits");
+    const edit = listItems[0], previousEdits = [edit.mark, edit.tags, edit.comment];
+    openDetail(edit, listItems);
+    const mark = edit.mark === "bad" ? "great" : "bad";
+    failures.set("/api/mark/" + edit.id, () => Response.json({ok:true, mark, error:"Rating rejected"}, {status:400}));
+    failures.set("/api/tags/" + edit.id, htmlError);
+    failures.set("/api/comment/" + edit.id, () => { throw new TypeError("Network unavailable"); });
+    const toastContains = text => $("toast").classList.contains("on") && $("toast").textContent.includes(text);
+    setMark(edit, mark);
+    await wait(() => toastContains("Rating rejected") && !$("detail").querySelector(".rate.busy"), "failed rating");
+    saveTags(edit, ["test"]);
+    await wait(() => toastContains("Could not save the tags") && !$("detail").querySelector(".tagctl.busy"), "failed tags");
+    const comment = $("detail").querySelector(".notebox textarea");
+    comment.value = "Draft to keep";
+    comment.dispatchEvent(new FocusEvent("blur"));
+    await wait(() => toastContains("Could not save the comment") && !$("detail").querySelector(".notebox.busy"), "failed comment");
+    check("Failed writes leave photo metadata intact, release busy controls and keep the comment draft",
+      [edit.mark, edit.tags, edit.comment].every((value, i) => value === previousEdits[i]) && comment.value === "Draft to keep");
+    failures.set("/api/open/" + edit.id, () => Response.json({ok:false,error:"File unavailable"}, {status:404}));
+    $("detail").querySelector('.acts [data-a="open"]').click();
+    await wait(() => toastContains("File unavailable"), "failed file action");
+    check("Photo card shows a structured error from a failed file action", toastContains("Could not open the file"));
+    window.fetch = fetchAPI;
+    comment.dispatchEvent(new FocusEvent("blur"));
+    await wait(() => edit.comment === "Draft to keep" && !photoIsSaving(edit, "comment"), "retry comment save");
+    check("A failed comment can be retried from the same draft", comment.value === edit.comment);
+    await saveComment(edit, previousEdits[2] || "");
+    closeDetail();
+
+    const shared = listItems.find(it => it.rating && !it.mark);
+    const oldTags = tagsOf(shared), oldComment = shared.comment;
+    const ratingCount = rating => state.ratingItems.find(row => row.k === rating)?.v || 0;
+    const exif = String(shared.rating), exifCount = ratingCount(exif), greatCount = ratingCount("great");
+    const sharedMarkURL = "/api/mark/" + shared.id;
+    let heldMark, markRequests = [];
+    window.fetch = (url, options) => {
+      if (url.startsWith("/api/random?")) return Promise.resolve(Response.json({items:[shared]}));
+      if (url.startsWith(sharedMarkURL + "?")){
+        markRequests.push(new URL(url, location.origin).searchParams.get("value"));
+        if (markRequests.length === 1) return new Promise(resolve => { heldMark = () => resolve(fetchAPI(url, options)); });
+      }
+      return fetchAPI(url, options);
+    };
+    await loadStrip();
+    check("List and random responses share one photo record", stripItems[0] === shared && photos.get(shared.id) === shared);
+    $("strip").querySelector(".rate .great").click();
+    await wait(() => heldMark, "rating write held");
+    const sharedRow = photoNodes(".c-tags", shared.id)[0].closest(".lrow");
+    sharedRow.click(); sharedRow.nextElementSibling.querySelector(".pic").click();
+    check("Opening the list card during a rating save shows the same photo and busy state",
+      state.shown === shared && !!$("detail").querySelector(".rate.busy"));
+    $("detail").querySelector(".rate .great").click();
+    check("A second rating action while the first is pending sends no write", markRequests.length === 1);
+    heldMark();
+    await wait(() => shared.mark === "great" && !photoIsSaving(shared, "mark"), "shared rating saved");
+    check("Rating from the strip updates the list card and counts exactly once",
+      !!$("detail").querySelector(".rate .great.on") && ratingCount(exif) === exifCount - 1 && ratingCount("great") === greatCount + 1);
+
+    const obsoletePhoto = {...shared};
+    let releaseStaleStrip;
+    const trackedFetch = window.fetch;
+    window.fetch = (url, options) => url.startsWith("/api/random?")
+      ? new Promise(resolve => { releaseStaleStrip = () => resolve(Response.json({items:[obsoletePhoto]})); })
+      : trackedFetch(url, options);
+    const staleStrip = loadStrip();
+    await wait(() => releaseStaleStrip, "old strip snapshot held");
+    $("detail").querySelector(".rate .great").click();
+    await wait(() => !shared.mark && !photoIsSaving(shared, "mark"), "shared rating cleared");
+    check("Repeating the rating from the list clears the manual mark and restores EXIF counts",
+      markRequests.join("/") === "great/" && effRating(shared) === exif &&
+      ratingCount(exif) === exifCount && ratingCount("great") === greatCount);
+    await saveTags(shared, ["sharedqa"]);
+    await saveComment(shared, "Shared   comment");
+    releaseStaleStrip(); await staleStrip;
+    check("An older photo response preserves the saved rating, tags and comment",
+      stripItems[0] === shared && !shared.mark && shared.tags === "sharedqa" && shared.comment === "Shared comment" &&
+      $("strip").querySelector(".note").title === shared.comment && photoNodes(".c-tags", shared.id)[0].textContent === shared.tags);
+    closeDetail(); $("strip").querySelector(".cell").click();
+    check("Reopening the card from the strip shows saved tags and the normalized comment",
+      state.shown === shared && $("detail").querySelector(".tagctl .tg").textContent.includes("sharedqa") &&
+      $("detail").querySelector(".notebox textarea").value === shared.comment);
+
+    let releaseStats, countReads = 0;
+    window.fetch = (url, options) => {
+      const response = fetchAPI(url, options);
+      if (!url.startsWith("/api/stats?") || ++countReads !== 1) return response;
+      return response.then(snapshot => new Promise(resolve => { releaseStats = () => resolve(snapshot); }));
+    };
+    toggleFilter("camera", shared.camera);
+    await wait(() => releaseStats && !ctl.selection, "old filtered statistics held");
+    await setMark(shared, "great");
+    releaseStats();
+    await wait(() => state.statsLoaded && countReads === 2 && !ctl["photo-counts"], "filtered counts refreshed");
+    const filteredCounts = (await fetchAPI("/api/stats?" + params()).then(r => r.json())).charts;
+    check("A stale statistics response rereads rating and tag counts for the new filter",
+      JSON.stringify(state.ratingItems) === JSON.stringify(filteredCounts.rating) &&
+      JSON.stringify(state.tagItems) === JSON.stringify(filteredCounts.tags) && state.shown === shared);
+    window.fetch = fetchAPI;
+    await setMark(shared, "great");
+    closeDetail();
+    state.filters = {}; await load();
+    await wait(() => !ctl.selection && !ctl.random, "unfiltered Statistics restored");
+    $("pageTimeline").click();
+    await settled();
+    const sharedDay = photoTimeline.days.find(day => day.day === shared.taken.slice(0, 10));
+    const sharedPath = shared.path;
+    await openTimelinePhoto(sharedDay, shared.id);
+    check("Timeline details use the Statistics record and keep path and annotations",
+      state.shown === shared && shared.path === sharedPath && shared.comment === "Shared comment" && shared.tags === "sharedqa");
+    await saveTags(shared, oldTags);
+    await saveComment(shared, oldComment || "");
+    await settled(); closeDetail();
 
     const selection = await fetch("/api/photos?limit=30").then(r => r.json());
     check("Selection returns JPGs with RAW companions and no paired RAW rows",
@@ -130,7 +365,7 @@ SCRIPT = r"""
     const unpairedSelection = selection.items.find(it => !it.has_raw);
     openDetail(unpairedSelection, selection.items);
     check("Cards without RAW omit both the path block and reveal button", !$("detail").querySelector(".raw-files"));
-    openDetail({...pairedSelection, raw_files:[{...pairedSelection.raw_files[0],
+    openDetail({...pairedSelection, id:-1, raw_files:[{...pairedSelection.raw_files[0],
       path:"C:/Archive/Съёмка & <b>literal</b>/" + "long-path-".repeat(20) + ".nef"}]}, selection.items);
     const rawPath = $("detail").querySelector(".raw-path");
     check("RAW paths render as plain text and wrap inside the card", rawPath.textContent.includes("<b>literal</b>") &&
@@ -140,6 +375,17 @@ SCRIPT = r"""
     pairedRow.click();
     check("Expanded Selection information also shows RAW paths and actions", pairedRow.nextElementSibling.querySelectorAll(".raw-path").length ===
       pairedSelection.raw_files.length && pairedRow.nextElementSibling.querySelector(".raw-reveal"));
+    const expandedPreview = pairedRow.nextElementSibling.querySelector(".pic");
+    const wasQueued = thumbQueue.has(expandedPreview);
+    pairedRow.click();
+    check("Collapsing an expanded Statistics row releases its pending preview",
+      wasQueued && !expandedPreview.isConnected && !thumbQueue.has(expandedPreview));
+    pairedRow.click();
+    const beforeFolders = pairedRow.nextElementSibling.querySelector(".pic");
+    renderFolders({items:[]});
+    check("Replacing the photo list with folders releases its pending preview",
+      !beforeFolders.isConnected && !thumbQueue.has(beforeFolders));
+    renderList(selection, false);
 
     change("timelineUnrated", false); await settled();
     check("Rated-only also expands automatically without a limit", photoTimeline.days.every(day => day.expanded));
@@ -157,6 +403,7 @@ SCRIPT = r"""
     const previewButton = [...row.photoNodes.values()].find(button => button.dataset.pid === String(previewPhoto.id));
     check("Highlight tooltip has shooting metadata and only present annotation rows",
       previewButton.title.split("\n").length === 4 + Number(!!previewPhoto.has_raw) + Number(!!previewPhoto.lens) + Number(tagsOf(previewPhoto).length > 0) + Number(!!previewPhoto.comment) &&
+      previewButton.title.split("\n").includes("Taken: " + previewPhoto.taken) &&
       previewButton.title.includes("Camera model: ") && previewButton.title.includes("\nLens: ") === !!previewPhoto.lens &&
       previewButton.title.includes("Focal length: ") && previewButton.title.includes(" · Aperture: ") &&
       previewButton.title.includes(" · ISO: ") && previewButton.title.includes(" · Shutter speed: ") &&
@@ -180,15 +427,34 @@ SCRIPT = r"""
     check("Equal capture times use stable photo ID order", large.allItems.some((it, i, items) =>
       i && it.taken === items[i - 1].taken && it.id > items[i - 1].id));
     row = await revealDay(large);
+    await settled();
+    const expandedWork = countSteadyRenderWork(".timeline-photo");
+    check("Steady expanded Timeline skips repeated tile styles and late geometry reads",
+      expandedWork.styles === 0 && expandedWork.stage === 2 && expandedWork.lateReads === 0);
+    const stageRect = $("timelineStage").getBoundingClientRect();
+    const gridTop = stageRect.top + photoTimeline.offsets[photoTimeline.dayIndices.get(large.day)] + TIMELINE_DAY_PADDING;
+    check("Timeline model positions match the expanded photo grid and footer",
+      Math.abs(row.querySelector(".timeline-photos").getBoundingClientRect().top - gridTop) < .05 &&
+      Math.abs($("timelineFooter").getBoundingClientRect().top - stageRect.top - photoTimeline.offsets.at(-1)) < .05);
+    const here = scrollY, increasing = nodes => nodes.every((node, i) => !i || +nodes[i - 1].dataset.index < +node.dataset.index);
+    scrollTo(0, here + 8 * (photoTimeline.tile + 6)); renderPhotoTimeline();
+    const forward = [...row.querySelector(".timeline-photos").children];
+    scrollTo(0, here); renderPhotoTimeline();
+    const back = [...row.querySelector(".timeline-photos").children];
+    check("Reversing Timeline scrolling restores the same DOM index order",
+      increasing(forward) && increasing(back) && back.length > 0 &&
+      back.every(button => row.photoNodes.get(+button.dataset.index) === button));
     const firstVisible = row.querySelector(".timeline-photo[data-pid]");
     firstVisible.click(); await wait(() => state.timelineDay === large, "chronological photo card");
+    check("The photo card shows the full capture timestamp as its first metadata item", cardTaken() === state.shown.taken);
     const current = state.deck.findIndex(it => it.id === state.shown.id);
     const following = state.deck[current + 1];
     if (following){
       $("detail").querySelector(".nav.next").click();
       await wait(() => state.shown.id === following.id, "chronological next photo");
     }
-    check("Card navigation follows displayed capture order", inCaptureOrder(state.deck));
+    check("Card navigation follows displayed capture order and updates the timestamp",
+      inCaptureOrder(state.deck) && cardTaken() === state.shown.taken);
     closeDetail();
     const pairedTimeline = large.allItems.find(it => it.has_raw);
     await openTimelinePhoto(large, pairedTimeline.id);
@@ -278,7 +544,7 @@ SCRIPT = r"""
         ? thumb().title.endsWith("Comment: " + text) : !thumb().title.includes("\nComment: ")), "comment saved");
     };
     const lines = thumb().title.split("\n").filter(line => line !== "RAW file available");
-    check("Tooltip shows real metadata values with settings on one line", lines[0] === card.filename && lines[1] === card.taken &&
+    check("Tooltip shows real metadata values with settings on one line", lines[0] === card.filename && lines[1] === "Taken: " + card.taken &&
       lines[2] === "Camera model: " + card.camera && lines[3] === "Lens: " + card.lens &&
       lines[4] === "Focal length: " + card.focal + " mm · Aperture: f/" + card.fnumber +
         " · ISO: 400 · Shutter speed: 1/125");
@@ -645,6 +911,15 @@ SCRIPT = r"""
     await wait(() => !timelineBulk.busy && $("timelineBulkStatus").textContent.includes("archive changed"), "removal revision conflict");
     check("Removal refreshes the tag list after a concurrent edit", $("timelineBulk").open &&
       timelineBulk.available.length === 5 && (await bulkRecords()).filter(it => it.mark === "great").every(it => tagsOf(it).includes("base")));
+    const cachedBulk = listItems.find(it => it.id === 3001);
+    let releaseBulkRead, bulkReads = 0;
+    window.fetch = (url, options) => {
+      const response = fetchAPI(url, options);
+      if (!url.startsWith("/api/photos?") || ++bulkReads !== 1) return response;
+      return response.then(snapshot => new Promise(resolve => { releaseBulkRead = () => resolve(snapshot); }));
+    };
+    const obsoleteBulkRead = loadPhotos(0);
+    await wait(() => releaseBulkRead, "list snapshot held before removal");
     $("timelineBulkOK").click();
     await wait(() => !$("timelineBulk").open && !photoTimeline.updating.size, "filtered removal saved"); await settled();
     const removedBulk = await bulkRecords();
@@ -652,6 +927,12 @@ SCRIPT = r"""
       it.mark === "great" ? (it.id <= 3002 ? !it.tags : it.tags === "second") : it.tags === "base"));
     check("Removing the filter tag updates Timeline membership without clearing filters", photoTimeline.tags.join(",") === "base" &&
       !photoTimeline.days.some(day => day.day === bulkDay.day) && !state.statsLoaded);
+    check("Bulk removal clears tags in the cached list even when the photo leaves Timeline",
+      cachedBulk === photos.get(3001) && cachedBulk.tags === null && photoNodes(".c-tags", 3001)[0].textContent === "");
+    releaseBulkRead(); await obsoleteBulkRead;
+    check("A list request spanning bulk removal rereads the data and preserves the cached tag change",
+      bulkReads === 2 && listItems.find(it => it.id === 3001) === cachedBulk && cachedBulk.tags === null);
+    window.fetch = fetchAPI;
     $("timelineTagsClear").click(); change("timelineLimit", false); await settled();
     removalDay = photoTimeline.days.find(day => day.day === bulkDay.day); row = await revealDay(removalDay);
     row.querySelector(".timeline-remove-tags").click(); await wait(() => timelineBulk.preview, "unlimited removal preview");
@@ -670,20 +951,31 @@ SCRIPT = r"""
     change("timelineRating", "all"); change("timelineUnrated", true); await settled();
     const portfolioDay = photoTimeline.days.find(day => day.day === "2020-01-03");
     row = await revealDay(portfolioDay);
-    await wait(() => !thumbBusy && !thumbQ.length, "Timeline thumbnail queue idle before switching views");
+    await wait(thumbsIdle, "Timeline thumbnail queue idle before switching views");
     const timelineTileWidth = row.querySelector(".timeline-photo[data-pid]").getBoundingClientRect().width;
-    const portfolioOptions = () => ["portfolioHideBorders", "portfolioHideDates"].map($);
     check("The Portfolio toggles are hidden in Timeline", portfolioOptions().every(input => !input.getClientRects().length));
     change("timelineView", "portfolio"); await settled();
     row = await revealDay(portfolioDay);
-    await wait(() => !thumbBusy && !thumbQ.length && !photoTimeline.layoutFrame, "Portfolio thumbnails finished loading");
+    const defaultPortfolio = photoTimeline.portfolioStream;
+    check("Portfolio starts with all display options unchecked and only ordinary photos visible",
+      portfolioOptions().every(input => input.getClientRects().length && !input.checked) &&
+      ["Show day borders", "Show dates", "Show big pics"].every((label, i) =>
+        portfolioOptions()[i].labels[0].textContent.trim() === label) &&
+      defaultPortfolio.cells.every(cell => cell.width === 1 && cell.height === 1) &&
+      !defaultPortfolio.entries.some(entry => entry.portfolioDate) && !$("portfolioOutlines") && !$("portfolioFillers") &&
+      !!row.querySelector(".timeline-badge:not([hidden])"));
+    const defaultThumb = row.querySelector(".timeline-photo[data-pid]");
+    check("The default Portfolio grid shows the capture timestamp in the tooltip",
+      defaultThumb.title.split("\n").includes("Taken: " + photos.get(Number(defaultThumb.dataset.pid)).taken));
+    for (const input of portfolioOptions()) change(input.id, true);
+    await settled();
+    row = await revealDay(portfolioDay);
+    await wait(() => thumbsIdle() && !photoTimeline.layoutFrame, "Portfolio thumbnails finished loading");
     const portfolioThumbnails = [...$("timelineStage").querySelectorAll(".timeline-photo[data-pid]")];
     check("Portfolio loads its thumbnails when switching views with an idle queue", portfolioThumbnails.length > 0 &&
-      portfolioThumbnails.every(button => button.style.backgroundImage && getComputedStyle(button.querySelector(".noimg")).display === "none"));
-    const portfolioOrder = items => [items.filter(it => effRating(it) === "great"),
-      items.filter(it => effRating(it) === "5"),
-      items.filter(it => !["great", "5"].includes(effRating(it)))].flatMap(byTime);
-    const inPortfolioOrder = items => JSON.stringify(ids(items)) === JSON.stringify(ids(portfolioOrder(items)));
+      portfolioThumbnails.every(button => button.querySelector(".thumb-image")?.naturalWidth &&
+        getComputedStyle(button.querySelector(".noimg")).display === "none"));
+    const inPortfolioOrder = items => JSON.stringify(ids(items)) === JSON.stringify(ids(byTime(items)));
     const spanOverlap = (a, sizeA, b, sizeB) => Math.min(a + sizeA, b + sizeB) - Math.max(a, b);
     const tileNeighbors = (a, b, gap) =>
       ((Math.abs(a.left + a.width + gap - b.left) < .01 || Math.abs(b.left + b.width + gap - a.left) < .01) &&
@@ -714,21 +1006,23 @@ SCRIPT = r"""
         let end = start + 1;
         while (entries[end]?.portfolioDay === day) end++;
         const tiles = layout.boxes.slice(start, end);
+        const ordinary = tiles.filter(tile => tile.width <= layout.base + .01);
         if (!connectedTiles(tiles, layout.gap, !showDates) || (showDates && tiles[1] && !tileNeighbors(first, tiles[1], layout.gap)) ||
-            !tiles.every((b, i) => !i || b.top > tiles[i-1].top ||
-              (b.top === tiles[i-1].top && b.left > tiles[i-1].left))) return false;
+            !ordinary.every((b, i) => !i || b.top > ordinary[i-1].top ||
+              (b.top === ordinary[i-1].top && b.left > ordinary[i-1].left))) return false;
         previous = first; start = end;
       }
       return true;
     };
     check("Portfolio switches in place and retains filters", photoTimeline.view === "portfolio" &&
       photoTimeline.mounted.has(portfolioDay.day) && photoTimeline.ratingMode === "all" && photoTimeline.includeUnrated);
-    check("Portfolio sorts three distinct groups on the client", inPortfolioOrder(portfolioDay.allItems) &&
-      portfolioDay.allItems.some(it => effRating(it) === "5") && portfolioDay.allItems.some(it => effRating(it) === "bad"));
+    const firstGreat = portfolioDay.allItems.findIndex(it => effRating(it) === "great");
+    check("Portfolio puts 5+ between earlier and later ordinary photos in capture order",
+      inPortfolioOrder(portfolioDay.allItems) && firstGreat > 0 &&
+      portfolioDay.allItems.slice(0, firstGreat).some(it => !portfolioFeatured(it) && it.taken < portfolioDay.allItems[firstGreat].taken) &&
+      portfolioDay.allItems.slice(firstGreat + 1).some(it => !portfolioFeatured(it) && it.taken > portfolioDay.allItems[firstGreat].taken));
     check("Portfolio uses date tiles without day headers or actions", $("timelineStage").clientWidth >= innerWidth - 40 &&
       row.querySelector(".portfolio-date-tile") && !$("timelineStage").querySelector(".timeline-date,.timeline-actions,button.tool"));
-    check("Portfolio shows both toggles with dates and borders enabled by default",
-      portfolioOptions().every(input => input.getClientRects().length && !input.checked));
     const ratedDays = Array.from({length:5}, (_, i) => {
       const day = {day:"2020-01-0" + (5 - i)};
       return [{portfolioDate:day.day, portfolioDay:day}, ...Array.from({length:i + 2}, (_, j) => ({
@@ -744,11 +1038,11 @@ SCRIPT = r"""
     const withoutDate = portfolioMosaic(plainPhotos, 360);
     check("Removing a date frees its cell for the first photo and can shorten the mosaic",
       JSON.stringify(withDate.boxes[0]) === JSON.stringify(withoutDate.boxes[0]) && withDate.height > withoutDate.height);
-    check("Portfolio has no photo badges", !row.querySelector(".raw-badge,.timeline-badge,.timeline-annotations"));
+    check("Show big pics hides photo badges", !row.querySelector(".raw-badge,.timeline-badge:not([hidden]),.timeline-annotations"));
     const portfolioLayout = photoTimeline.portfolioStream;
     const fittedColumns = Math.max(4, Math.round((portfolioLayout.width + portfolioLayout.gap) /
       (timelineTileWidth + portfolioLayout.gap)));
-    const ordinaryTile = portfolioLayout.entries.findIndex(entry => entry.portfolioIndex >= 0 && !portfolioFeatured(entry));
+    const ordinaryTile = portfolioLayout.entries.findIndex(entry => entry.photo && !portfolioFeatured(entry.photo));
     check("Portfolio fits whole columns across the stage at the Timeline scale", ordinaryTile >= 0 &&
       Math.abs(fittedColumns * (portfolioLayout.base + portfolioLayout.gap) - portfolioLayout.gap - portfolioLayout.width) < .01 &&
       Math.abs(portfolioLayout.boxes[ordinaryTile].width - portfolioLayout.base) < .01);
@@ -816,30 +1110,30 @@ SCRIPT = r"""
     const hasDateTiles = () => !!stage.querySelector(".portfolio-date-tile");
     const datePhoto = portfolioDay.allItems[0];
     const photoButton = () => photoTimeline.mounted.get(portfolioDay.day)?.photoNodes.get(0);
-    const dateInTitle = () => photoButton()?.title.split("\n").includes(datePhoto.taken);
-    change("portfolioHideBorders", true);
+    const takenLine = "Taken: " + datePhoto.taken;
+    const dateInTitle = () => photoButton()?.title.split("\n").includes(takenLine);
+    change("portfolioShowBorders", false);
     check("Hiding day borders keeps the date tiles and photo dates visible",
       !$("portfolioOutlines") && hasDateTiles() && dateInTitle() && photoTimeline.portfolioStream === portfolioLayout);
-    change("portfolioHideDates", true);
+    change("portfolioShowDates", false);
     const markerless = photoTimeline.portfolioStream;
     renderPortfolioStream();
     check("Hiding dates repacks the same photos with no date boxes", markerless !== portfolioLayout &&
       markerless.entries.length === portfolioLayout.entries.length - portfolioLayout.dayStarts.size &&
       [...markerless.photos.keys()].join() === [...portfolioLayout.photos.keys()].join() &&
       mosaicHasConnectedDays(markerless, markerless.entries, false));
-    check("Both switches apply to mounted tiles and subsequent renders",
-      !hasDateTiles() && !$("portfolioOutlines") && photoButton() && !dateInTitle() &&
-      !photoButton().getAttribute("aria-label").split("\n").includes(datePhoto.taken) && !row.hasAttribute("aria-label"));
-    change("portfolioHideBorders", false);
+    check("Hiding date tiles preserves the photo timestamp in the tooltip and accessible label",
+      !hasDateTiles() && !$("portfolioOutlines") && dateInTitle() &&
+      photoButton().getAttribute("aria-label").split("\n").includes(takenLine) && !row.hasAttribute("aria-label"));
+    change("portfolioShowBorders", true);
     check("Restoring borders leaves dates hidden and keeps the same photo positions",
-      !!$("portfolioOutlines") && !hasDateTiles() && !dateInTitle() &&
+      !!$("portfolioOutlines") && !hasDateTiles() && dateInTitle() &&
       photoTimeline.portfolioStream === markerless);
     await openTimelinePhoto(portfolioDay, datePhoto.id);
-    const dateMetadata = () => [...$("detail").querySelectorAll(".capture-date")].some(node => node.getClientRects().length);
-    check("Photo details also hide the capture date", $("veil").classList.contains("on") && !dateMetadata());
-    change("portfolioHideDates", false);
-    check("Restoring dates brings back the date tiles, tooltips and visible photo metadata",
-      hasDateTiles() && dateInTitle() && dateMetadata() && !!$("portfolioOutlines"));
+    check("Portfolio cards show the capture timestamp first with date tiles hidden", cardTaken() === datePhoto.taken);
+    change("portfolioShowDates", true);
+    check("Showing date tiles keeps the timestamp in the open card and tooltip",
+      hasDateTiles() && dateInTitle() && cardTaken() === datePhoto.taken && !!$("portfolioOutlines"));
     closeDetail();
     const fillerFixture = {base:40, gap:6, width:461, rows:[{top:0, height:132, indices:[0, 1, 2, 3]}],
       entries:[{color_hex:"#FF0000", camera:"Test camera"}, {color_hex:"#0000FF"}, {portfolioDate:"2020-01-01"}, {color_hex:null, iso:400}],
@@ -982,6 +1276,50 @@ SCRIPT = r"""
     })());
     const portfolioShape = lines => ({bottom:lines.length, boxes:lines.flatMap((line, top) =>
       [...line].flatMap((cell, left) => cell === "#" ? [{left, top, width:1, height:1}] : []))});
+    check("September 10 shifts two 4x3 tiles left and fills eight cells in their start row", (() => {
+      const {ordinary, landscape} = portfolioTileSizes;
+      const group = {date:true, sizes:[ordinary, ordinary, ordinary, landscape, landscape,
+        ...Array(8).fill(ordinary), landscape, ordinary, landscape, landscape, ...Array(15).fill(ordinary)]};
+      const prior = portfolioShape(["#########...#####"]).boxes;
+      const starts = portfolioDayOptions(group, prior, prior[0], 1, 17, false, true, {alignFeatured:true})
+        .filter(({boxes}) => boxes[0].left === 9 && boxes[0].top === 0);
+      const prefix = {top:0, edge:Array(17).fill(null), largest:0};
+      const {boxes} = choosePortfolioPlacement(starts, prior, 1, 17, null, prefix);
+      return boxes[3].left === 0 && boxes[4].left === 4 && boxes[3].top === 1 && boxes[4].top === 1 &&
+        boxes.slice(5, 13).every((box, i) => box.top === 1 && box.left === 8 + i) &&
+        portfolioDayIsConnected(boxes, 17);
+    })());
+    check("May 8 moves the preceding ordinary strip to the right of the 4x3 photo", (() => {
+      const {ordinary, landscape} = portfolioTileSizes;
+      const groups = [[59, 14], [38, 5]].map(([before, after]) => ({date:true,
+        sizes:[...Array(before).fill(ordinary), landscape, ...Array(after).fill(ordinary)]}));
+      const {cells, checkpoints} = portfolioPacking(groups, 17);
+      const photo = cells[59];
+      const bottomRow = photo.top + photo.height - 1;
+      const covered = cells.filter(box => box.top <= bottomRow && bottomRow < box.top + box.height)
+        .reduce((width, box) => width + box.width, 0);
+      return photo.left === 0 && photo.top === 3 && covered === 17 &&
+        cells.slice(51, 59).every((box, i) => box.left === 4 + i && box.top === photo.top) &&
+        portfolioDayIsConnected(cells.slice(0, checkpoints[0].end), 17);
+    })());
+    check("A tile in a lower row blocks the large photo from passing the ordinary strip", (() => {
+      const {ordinary, landscape} = portfolioTileSizes;
+      const group = {date:true, sizes:[...Array(59).fill(ordinary), landscape, ...Array(14).fill(ordinary)]};
+      const prior = [{left:7, top:4, ...ordinary}];
+      const {boxes} = placePortfolioDay(group, {left:0, top:0, below:false}, prior, [0, 17], true, false, true);
+      return boxes[59].left === 8 && boxes[59].top === 3 && portfolioDayIsConnected(boxes, 17);
+    })());
+    check("Equal-sized Portfolio tiles stack across ordinary photos when the row is wide enough", (() => {
+      const {ordinary, landscape} = portfolioTileSizes;
+      const groups = [{date:false, sizes:[landscape, ordinary, landscape, ...Array(10).fill(ordinary)]}];
+      return [4, 9, 17].every(columns => {
+        const packed = portfolioPacking(groups, columns, true);
+        const [first, small, second] = packed.cells;
+        return portfolioDayIsConnected(packed.cells, columns, true) && (columns < 8 ? first.top < second.top :
+          first.top === second.top && second.left === first.left + first.width &&
+          small.top === first.top && small.left === second.left + second.width);
+      });
+    })());
     check("A date beside a 4x3 photo fits at either edge with occupied cells under the date", (() => {
       const group = {date:true, sizes:[portfolioTileSizes.ordinary, portfolioTileSizes.landscape]};
       const prior = portfolioShape(["#.........", "##........", "##........"]);
@@ -996,6 +1334,24 @@ SCRIPT = r"""
       const layout = portfolioPacking(groups, 17);
       return layout.bottom === 7 && layout.gaps <= 4;
     })());
+    check("A large photo early in a long day does not leave a wide gap at the previous day's edge",
+      [360, 1280, 2639, 3840].every(width => [true, false].every(showDates => {
+        const columns = columnsAt(width);
+        const [previous, current] = [{day:"2025-06-17"}, {day:"2025-06-16"}];
+        const ordinary = (count, portfolioDay) => Array.from({length:count}, () => ({portfolioDay}));
+        const dated = day => showDates ? [{portfolioDay:day, portfolioDate:day.day}] : [];
+        const entries = [...dated(previous), ...ordinary(3 * columns - 4 - Number(showDates), previous),
+          ...dated(current), ...ordinary(5, current), {portfolioDay:current, mark:"5", width:4000, height:3000},
+          ...ordinary(84, current)];
+        const layout = portfolioMosaic(entries, width, !showDates);
+        const rows = Array(Math.round((layout.height + layout.gap) / layout.pitch)).fill(0);
+        for (const box of layout.cells){
+          for (let row = box.top; row < box.top + box.height; row++) rows[row] += box.width;
+        }
+        const interiorGaps = rows.slice(0, -1).reduce((sum, occupied) => sum + columns - occupied, 0);
+        return rows.every(occupied => occupied <= columns) && interiorGaps <= 4 &&
+          mosaicHasConnectedDays(layout, entries, showDates);
+      })));
     check("A date fits a one-cell opening above its first large photo", (() => {
       const group = {date:true, sizes:[portfolioTileSizes.ordinary, portfolioTileSizes.landscape]};
       const prior = portfolioShape(["######", "#.####", "#.....", "#.....", "#....."]);
@@ -1030,15 +1386,15 @@ SCRIPT = r"""
       const choose = options => choosePortfolioPlacement(options, [], 0, 6, null, prefix);
       return choose([joined, split]) === split && choose([split, atEnd]) === atEnd;
     })());
-    check("Hide dates can use a corner connection when it leaves smaller interior gaps", (() => {
+    check("A mosaic without dates can use a corner connection when it leaves smaller interior gaps", (() => {
       const {ordinary, portrait} = portfolioTileSizes;
       const groups = [[portrait, ordinary], [ordinary], Array(6).fill(ordinary), [ordinary]]
         .map(sizes => ({date:false, sizes}));
       const baseline = portfolioPacking(groups, 16), packed = portfolioPacking(groups, 16, true);
-      return portfolioCornerDays(baseline, groups, 16) === 0 && portfolioCornerDays(packed, groups, 16) > 0 &&
+      return baseline.cornerDays === 0 && packed.cornerDays > 0 &&
         packed.bottom === baseline.bottom && comparePortfolioLayouts(packed, baseline, 16) < 0;
     })());
-    check("Repacking adjacent days in Hide dates can remove a row and fill interior gaps", (() => {
+    check("Repacking adjacent days without dates can remove a row and fill interior gaps", (() => {
       const {ordinary, portrait, wide, square} = portfolioTileSizes;
       const groups = [[wide, portrait, 3], [wide, 13], [wide, wide, 7], [square, square, 5]]
         .map(description => ({date:false, sizes:[...description.slice(0, -1), ...Array(description.at(-1)).fill(ordinary)]}));
@@ -1053,6 +1409,65 @@ SCRIPT = r"""
       const joined = portfolioGapFrontier(boxes, 6, prefix, 4);
       const other = portfolioShape(["######", "######", "#.##.#", "######"]);
       return joined.largest === 10 && portfolioGapFrontier(other.boxes, 6, prefix, 4).largest === 3;
+    })());
+    const samePacking = (a, b) => a.bottom === b.bottom && a.gaps === b.gaps && a.cornerDays === b.cornerDays &&
+      JSON.stringify(a.cells) === JSON.stringify(b.cells);
+    for (const hideDates of [false, true]){
+      const {ordinary, portrait, landscape, wide, square} = portfolioTileSizes;
+      const featured = [portrait, landscape, wide, square];
+      const fixture = Array.from({length:64}, (_, i) => {
+        const sizes = Array.from({length:3 + i * 7 % 13}, (_, j) =>
+          (i + j * 9) % 17 < 2 ? featured[(i + j) % 4] : ordinary);
+        return {date:!hideDates, sizes:hideDates ? sizes : [ordinary, ...sizes]};
+      });
+      const mode = hideDates ? "without dates" : "with dates";
+      const variants = new Map(), days = [], originalPack = packPortfolioDays;
+      let visited = 0, winner, same = true, earlierChange = false;
+      packPortfolioDays = (groups, columns, exact, options, saved, from = 0) => {
+        visited += groups.length - from;
+        return originalPack(groups, columns, exact, options, saved, from);
+      };
+      try {
+        for (let i = 0; i < fixture.length; i += 8){
+          const preceding = winner?.cells[3];
+          days.push(...fixture.slice(i, i + 8));
+          const next = portfolioPacking(days, 8, hideDates, variants, Math.max(0, i - 1));
+          if (winner && winner !== next && JSON.stringify(next.cells[3]) !== JSON.stringify(preceding)) earlierChange = true;
+          winner = next;
+        }
+      } finally { packPortfolioDays = originalPack; }
+      check(`Portfolio paging ${mode} visits at most nine days per cached variant and page`,
+        visited <= 5 * (8 + 7 * 9));
+      if (!hideDates) check("Appending a page can switch to a different layout in the first day", earlierChange);
+      const fresh = portfolioPacking(days, 8, hideDates);
+      same &&= samePacking(winner, fresh);
+      // Edit an early aspect ratio, remove a middle day and then drop the tail.
+      for (const [index, remove, ...added] of [[5, 1, {date:!hideDates, sizes:[ordinary, wide]}],
+          [27, 1], [56, 7]]){
+        days.splice(index, remove, ...added);
+        winner = portfolioPacking(days, 8, hideDates, variants, index - 1);
+        same &&= samePacking(winner, portfolioPacking(days, 8, hideDates));
+      }
+      check(`Incremental packing matches a full calculation ${mode} after paging, edits and removals`, same);
+    }
+    check("Extending the mosaic retains earlier filler bands and refreshes its former last band", (() => {
+      const grid = portfolioGrid(760), {columns} = grid;
+      const cells = Array.from({length:columns * 25 - 2}, (_, i) =>
+        ({left:i % columns, top:Math.floor(i / columns), width:1, height:1}));
+      const stream = {...grid, rows:[], boxes:[], cells:[]};
+      projectPortfolioCells(stream, {cells, bottom:25}, 0);
+      const firstFillers = stream.rows[0].fillers = [];
+      const prefixBox = stream.boxes[0];
+      stream.rows.at(-1).fillers = [];
+      const from = cells.length;
+      cells.push({left:0, top:25, width:3, height:4});
+      projectPortfolioCells(stream, {cells, bottom:32}, from);
+      const full = {...grid, rows:[], boxes:[], cells:[]};
+      projectPortfolioCells(full, {cells, bottom:32}, 0);
+      return stream.rows[0].fillers === firstFillers && stream.boxes[0] === prefixBox &&
+        stream.rows.at(-1).fillers === undefined && stream.rows.every((row, i) =>
+          row.top === full.rows[i].top && row.height === full.rows[i].height &&
+          JSON.stringify(row.indices) === JSON.stringify(full.rows[i].indices));
     })());
     check("July 29 shifts its last row right to let July 30 use the open cells", [0, 4].every(fullRows => {
       const width = 3840, columns = columnsAt(width);
@@ -1100,19 +1515,20 @@ SCRIPT = r"""
       return date && Math.abs(date.width - normalSize) < .01 && Math.abs(date.height - normalSize) < .01;
     }));
     check("Portfolio virtualizes a large day's photo nodes", row.photoNodes.size < portfolioDay.total / 2);
-    const featured = portfolioDay.allItems[0];
+    const featuredIndex = portfolioDay.allItems.findIndex(portfolioFeatured);
+    const featured = portfolioDay.allItems[featuredIndex];
     await openTimelinePhoto(portfolioDay, featured.id);
-    check("Portfolio card navigation follows its three-group order", inPortfolioOrder(state.deck));
+    check("Portfolio card navigation follows capture order", inPortfolioOrder(state.deck));
     // Thumbnail proportions can relayout the mosaic independently of the comment.
     await revealDay(portfolioDay);
-    await wait(() => !thumbBusy && !thumbQ.length && !photoTimeline.frame && !photoTimeline.layoutFrame,
+    await wait(() => thumbsIdle() && !photoTimeline.frame && !photoTimeline.layoutFrame,
       "Portfolio mosaic settled before saving the comment");
     const mosaicHeight = $("timelineStage").style.height;
     const note = ('Portfolio <b> & "text" ' + "A long caption wraps over the image. ".repeat(5)).trim();
     saveComment(state.shown, note);
     await wait(() => featured.comment === note, "Portfolio comment saved");
     await settled(); closeDetail(); row = await revealDay(portfolioDay);
-    const featuredTile = row.portfolioNodes.get(0), caption = featuredTile.querySelector(".portfolio-caption");
+    const featuredTile = row.portfolioNodes.get(featuredIndex), caption = featuredTile.querySelector(".portfolio-caption");
     const imageRect = featuredTile.firstElementChild.getBoundingClientRect(), captionRect = caption.getBoundingClientRect();
     check("Featured comments overlay the image bottom as plain text without extending the mosaic", caption.textContent === note &&
       !caption.querySelector("b") && captionRect.height > 0 && captionRect.top >= imageRect.top - 1 &&
@@ -1121,8 +1537,45 @@ SCRIPT = r"""
     scrollTo(0, document.documentElement.scrollHeight); schedulePhotoTimeline();
     await wait(() => !featuredTile.isConnected, "featured tile scrolled out of range");
     await revealDay(portfolioDay);
-    await wait(() => photoTimeline.mounted.get(portfolioDay.day)?.portfolioNodes.get(0)?.querySelector(".portfolio-caption").textContent === note,
+    await wait(() => photoTimeline.mounted.get(portfolioDay.day)?.portfolioNodes.get(featuredIndex)?.querySelector(".portfolio-caption").textContent === note,
       "saved caption on remounted featured tile");
+    change("portfolioShowBigPics", false);
+    row = await revealDay(portfolioDay);
+    const compactStream = photoTimeline.portfolioStream;
+    const compactButton = () => photoTimeline.mounted.get(portfolioDay.day)?.photoNodes.get(featuredIndex);
+    const fillsRows = ({cells, entries, columns, height, pitch, gap}) => cells.length === entries.length &&
+      cells.every((cell, i) => cell.width === 1 && cell.height === 1 &&
+        cell.left === i % columns && cell.top === Math.floor(i / columns)) &&
+      height === (cells.length ? Math.ceil(cells.length / columns) * pitch - gap : 0);
+    check("Turning off Show big pics fills rows in capture order across days without fillers",
+      fillsRows(compactStream) && compactStream.dayStarts.size > 1 && !$("portfolioFillers") &&
+      compactStream.variants.size === 0 && inPortfolioOrder(portfolioDay.allItems));
+    check("The uniform grid shows ratings on the photos and omits comments from tiles and tooltips", !!compactButton() &&
+      [...row.photoNodes.values()].every(button => {
+        const rating = effRating(photos.get(Number(button.dataset.pid)));
+        const badge = button.querySelector(".timeline-badge");
+        const expected = !rating ? "" : rating === "great" ? "5+" : rating === "bad" ? "✗ bad" : "★".repeat(+rating);
+        return badge.textContent === expected && !!badge.getClientRects().length === !!rating && button.thumbJob.size === 200 &&
+          button.querySelector(".portfolio-caption").hidden && !button.title.includes("\nComment: ");
+      }));
+    await openTimelinePhoto(portfolioDay, featured.id);
+    check("The uniform grid preserves the editable comment and capture-order navigation in the card",
+      $("detail").querySelector(".notebox textarea").value === note && inPortfolioOrder(state.deck));
+    closeDetail();
+    change("portfolioShowDates", false);
+    const compactWithoutDates = photoTimeline.portfolioStream;
+    check("Hiding dates in the uniform grid closes their cells", fillsRows(compactWithoutDates) &&
+      !compactWithoutDates.entries.some(entry => entry.portfolioDate) && !hasDateTiles() && !$("portfolioFillers") &&
+      [...compactWithoutDates.photos.keys()].join() === [...compactStream.photos.keys()].join());
+    change("portfolioShowDates", true);
+    change("portfolioShowBigPics", true);
+    row = await revealDay(portfolioDay);
+    await wait(() => compactButton(), "featured tile remounted after restoring large photos");
+    const restoredFeatured = compactButton();
+    check("Turning on Show big pics restores large tiles and captions", restoredFeatured?.thumbJob.size === 800 &&
+      restoredFeatured.querySelector(".timeline-badge").hidden &&
+      restoredFeatured.querySelector(".portfolio-caption").textContent === note &&
+      photoTimeline.portfolioStream.photos.get(featured.id).width > photoTimeline.portfolioStream.base);
     const ordinaryPhoto = portfolioDay.allItems.find(it => !portfolioFeatured(it));
     await openTimelinePhoto(portfolioDay, ordinaryPhoto.id); saveComment(state.shown, "Hidden ordinary comment");
     await wait(() => ordinaryPhoto.comment === "Hidden ordinary comment", "ordinary comment saved"); closeDetail();
@@ -1134,11 +1587,30 @@ SCRIPT = r"""
     row = photoTimeline.mounted.get(portfolioDay.day);
     check("Other photos never display comment captions", row.portfolioNodes.get(ordinaryIndex).querySelector(".portfolio-caption").hidden);
     await openTimelinePhoto(portfolioDay, ordinaryPhoto.id);
+    const orderBeforePromotion = ids(portfolioDay.allItems).join();
+    const widthBeforePromotion = portfolioDay.portfolioLayout.boxes[ordinaryIndex].width;
     $("detail").querySelector(".rate .great").click();
     await wait(() => state.shown.mark === "great" && !photoTimeline.updating.size, "Portfolio promotion"); await settled();
-    check("Rating edits update Portfolio size, grouping and navigation", inPortfolioOrder(portfolioDay.allItems) &&
-      portfolioFeatured(portfolioDay.allItems.find(it => it.id === ordinaryPhoto.id)) && inPortfolioOrder(state.deck));
+    check("Promoting a Portfolio photo enlarges its tile and preserves capture order",
+      portfolioDay.portfolioLayout.boxes[ordinaryIndex].width > widthBeforePromotion &&
+      ids(portfolioDay.allItems).join() === orderBeforePromotion && ids(state.deck).join() === orderBeforePromotion);
     closeDetail();
+    await revealDay(portfolioDay); await settled();
+    await wait(() => thumbsIdle() && !photoTimeline.layoutFrame, "steady Portfolio after scrolling to the day");
+    row = photoTimeline.mounted.get(portfolioDay.day);
+    const orderedTiles = [...row.children];
+    const logicalOrder = row.orderedIndices;
+    const focusedTile = [...row.photoNodes.values()][0];
+    focusedTile.focus({preventScroll:true});
+    const portfolioWork = countSteadyRenderWork(".portfolio-tile,.portfolio-date-tile");
+    check("Steady Portfolio keeps its geometry, order and keyboard focus",
+      portfolioWork.styles === 0 && portfolioWork.stage === 2 && portfolioWork.lateReads === 0 &&
+      row.orderedIndices === logicalOrder && document.activeElement === focusedTile &&
+      row.children.length === orderedTiles.length &&
+      [...row.children].every((tile, i) => tile === orderedTiles[i] && +tile.dataset.streamIndex === logicalOrder[i]));
+    check("Portfolio footer follows the computed height of the scene",
+      Math.abs($("timelineFooter").getBoundingClientRect().top - $("timelineStage").getBoundingClientRect().top -
+        photoTimeline.portfolioStream.height) < .05);
 
     change("timelineLimit", true); await settled();
     const portfolioPreview = photoTimeline.days.find(day => day.day === "2020-01-03");
@@ -1153,6 +1625,24 @@ SCRIPT = r"""
     await openTimelinePhoto(portfolioPreview, portfolioPreview.items[0].id);
     const previewStage = $("timelineStage"), previousWidth = previewStage.clientWidth;
     const outlineColor = photoTimeline.portfolioStream.regions.get(portfolioPreview).color;
+    const startStream = photoTimeline.portfolioStream, startCells = startStream.cells.slice();
+    const nextWidth = [previousWidth - 1, previousWidth + 1].find(width => columnsAt(width) === startStream.columns);
+    const originalPack = packPortfolioDays;
+    let resizePacks = 0, resizeLayouts = 0;
+    const originalLayout = layoutPortfolioStream;
+    packPortfolioDays = (...args) => { resizePacks++; return originalPack(...args); };
+    layoutPortfolioStream = (...args) => { resizeLayouts++; return originalLayout(...args); };
+    try {
+      previewStage.style.width = nextWidth + "px";
+      for (let i = 0; i < 5; i++) window.dispatchEvent(new Event("resize"));
+      check("A burst of resize events defers the Portfolio layout", resizeLayouts === 0);
+      await wait(() => photoTimeline.portfolioStream.width === nextWidth && !photoTimeline.resizeTimer, "same-column resize");
+      check("One same-column resize updates pixel geometry without packing or rebuilding the deck", resizeLayouts === 1 &&
+        resizePacks === 0 && startCells.every((cell, i) => startStream.cells[i] === cell) && state.deck === portfolioPreview.items);
+    } finally {
+      packPortfolioDays = originalPack;
+      layoutPortfolioStream = originalLayout;
+    }
     previewStage.style.width = Math.floor(previousWidth * .7) + "px"; layoutPhotoTimeline(); await settled();
     check("The resized Portfolio still reaches the right edge", rightEdgeFilled());
     check("Resizing recalculates the shared mosaic and keeps exactly fifteen", photoTimeline.portfolioStream.width < previousWidth &&
@@ -1183,9 +1673,11 @@ SCRIPT = r"""
     await settled();
     const ratedStream = photoTimeline.portfolioStream;
     check("Good only without unrated keeps days and their date tiles in visual order", photoTimeline.days.length > 1 &&
-      ratedStream.entries.every(it => it.portfolioDate || ["great", "5", "4"].includes(effRating(it))) &&
+      ratedStream.entries.every(it => it.portfolioDate || ["great", "5", "4"].includes(effRating(it.photo))) &&
       mosaicHasConnectedDays(ratedStream, ratedStream.entries) && photoTimeline.days.every((day, i, days) =>
         inPortfolioOrder(day.allItems) && (!i || day.day < days[i - 1].day)));
+    check("Portfolio tiles use the same records as full days and cards", ratedStream.entries.every(entry =>
+      entry.portfolioDate || entry.photo === photos.get(entry.id) && entry.photo === entry.portfolioDay.allById.get(entry.id)));
     change("timelineLimit", true); await settled();
     const restoredPreview = photoTimeline.days.find(day => day.day === "2020-01-03");
     change("timelineView", "timeline"); await settled();
@@ -1213,6 +1705,511 @@ SCRIPT = r"""
     check("Back retains current in-memory Timeline options", photoTimeline.ratingMode === "great" &&
       !photoTimeline.includeUnrated && photoTimeline.limitDaily && photoTimeline.tags[0] === "kids" &&
       photoTimeline.extraType === "year" && photoTimeline.extraValue === "2020");
+
+    const pageFixture = Array.from({length:16}, (_, i) => {
+      const day = "2020-06-" + String(16 - i).padStart(2, "0");
+      const items = Array.from({length:15}, (_, j) => ({id:20000 + 15 * i + j, filename:`${i}-${j}.jpg`, ext:"jpg",
+        taken:`${day} 12:00:${String(j).padStart(2, "0")}`, mark:"great", width:1600, height:900,
+        sharp_center_l:"very sharp", sharp_edge_l:"soft", color_hex:"#836147", tags:"kids"}));
+      return {day, items, highlight_ids:ids(items), total:items.length};
+    });
+    const fetchBeforePageFixture = window.fetch;
+    let releasePage, requestedPage = false;
+    const pageGate = new Promise(resolve => { releasePage = resolve; });
+    window.fetch = async (input, options) => {
+      const url = new URL(input, location.href);
+      if (url.pathname !== "/api/timeline/photos") return fetchBeforePageFixture.call(window, input, options);
+      const offset = url.searchParams.has("cursor") ? 8 : 0;
+      if (offset){ requestedPage = true; await pageGate; }
+      const days = url.searchParams.has("day") ? [] : pageFixture.slice(offset, offset + 8);
+      return Response.json({days, next:offset || !days.length ? null : days.at(-1).day});
+    };
+    try {
+      change("timelineView", "portfolio"); resetPhotoTimeline(false); await settled();
+      const stream = photoTimeline.portfolioStream;
+      scrollTo(0, document.documentElement.scrollHeight - innerHeight); schedulePhotoTimeline();
+      await wait(() => requestedPage, "Portfolio requests a second page at the footer");
+      const anchor = timelinePosition();
+      releasePage(); await settled();
+      const anchorBox = stream.photos.get(anchor.photoId) || stream.dayStarts.get(anchor.day);
+      const scrollPoint = anchorBox && anchorBox.top + Math.min(anchor.within, anchorBox.height - 1);
+      check("Scrolling to the footer appends a page and keeps the Portfolio scroll anchor", photoTimeline.ended &&
+        photoTimeline.portfolioStream === stream && photoTimeline.days.length === 16 && anchor.within >= 0 &&
+        Math.abs($("timelineStage").getBoundingClientRect().top + scrollPoint) <= 1);
+
+      const revised = stream.entries.find(entry => entry.photo).photo;
+      const oldBox = stream.photos.get(revised.id);
+      applyPhotoChanges(revised, {sharp_edge_l:"sharp"}); await settled();
+      const newBox = stream.photos.get(revised.id), size = portfolioTileSize(revised);
+      check("Late photo metadata updates the cached Portfolio tile size", oldBox !== newBox &&
+        Math.round((newBox.width + stream.gap) / stream.pitch) === size.width &&
+        Math.round((newBox.height + stream.gap) / stream.pitch) === size.height);
+
+      const removed = pageFixture[4], oldPhoto = removed.items[0].id;
+      await refreshTimelineDay(removed.day); await settled();
+      const full = portfolioMosaic(stream.entries, stream.width);
+      check("Removing a day in Portfolio updates its maps, virtual bands and positions", !stream.photos.has(oldPhoto) &&
+        !stream.dayStarts.has(removed.day) && !photoTimeline.dayIndices.has(removed.day) &&
+        stream.dayStarts.size === 15 && stream.photos.size === 225 && stream.height === full.height &&
+        stream.rows.length === full.rows.length && JSON.stringify(stream.boxes) === JSON.stringify(full.boxes) && stream.rows.every((band, i) =>
+          JSON.stringify(band.indices) === JSON.stringify(full.rows[i].indices)));
+
+      const ratiosDay = photoTimeline.days[0];
+      const [rotating, wide, obsolete] = ratiosDay.allItems.slice(0, 3);
+      const applyAspectRatio = portfolioThumbnailLoaded;
+      const realScroll = window.scrollTo.bind(window);
+      const nextFrame = () => new Promise(requestAnimationFrame);
+      try {
+        portfolioThumbnailLoaded = () => {};
+        for (const photo of [rotating, wide, obsolete]){
+          photoTimeline.sourceRatios.delete(photo.id);
+          applyPhotoChanges(photo, {width:2400, height:1600, sharp_edge_l:"sharp"});
+        }
+        await settled();
+        const previous = [rotating, wide, obsolete].map(photo => stream.photos.get(photo.id));
+        const thirdDay = photoTimeline.days[2];
+        const top = $("timelineStage").getBoundingClientRect().top + scrollY + stream.dayStarts.get(thirdDay.day).top;
+        realScroll(0, top + 9);
+        await wait(() => thumbScrollTimer && !photoTimeline.frame, "scrolling over the later Portfolio day");
+        const arrange = layoutPortfolioStream;
+        let layouts = 0, scrolls = 0;
+        layoutPortfolioStream = (...args) => { layouts++; return arrange(...args); };
+        window.scrollTo = (x, y) => { scrolls++; realScroll(x, y); };
+        try {
+          const portrait = {naturalWidth:400, naturalHeight:800};
+          const landscape = {naturalWidth:800, naturalHeight:450};
+          applyAspectRatio(rotating, landscape, ratiosDay);
+          await nextFrame(); await nextFrame();
+          realScroll(0, scrollY + 9);
+          await wait(() => thumbScrollTimer && !photoTimeline.frame, "continued Portfolio scrolling");
+          applyAspectRatio(rotating, portrait, ratiosDay);
+          applyAspectRatio(wide, landscape, ratiosDay);
+          applyAspectRatio(obsolete, portrait, ratiosDay);
+          check("Late thumbnails leave the running Portfolio scroll and tile sizes intact",
+            layouts === 0 && scrolls === 0 && photoTimeline.pendingRatios.size === 3 &&
+            previous.every((box, i) => box === stream.photos.get([rotating, wide, obsolete][i].id)));
+          applyPhotoChanges(obsolete, {thumb_version:"replacement"});
+          check("A new thumbnail version discards the pending aspect ratio of its predecessor",
+            !photoTimeline.pendingRatios.has(obsolete.id) && !photoTimeline.sourceRatios.has(obsolete.id));
+
+          const anchor = portfolioThumbnailAnchor();
+          check("Thumbnail adjustments anchor a visible photo below the sticky Portfolio tools",
+            !!anchor && anchor.screenY >= $("timelineTools").getBoundingClientRect().bottom - .01 &&
+            anchor.screenY < innerHeight && !!$("timelineStage").querySelector(`.timeline-photo[data-pid="${anchor.photoId}"]`));
+          await wait(() => !photoTimeline.pendingRatios.size && !photoTimeline.layoutFrame, "pending Portfolio ratios applied");
+          check("Scrolling settles into a single layout with the latest valid aspect ratios",
+            layouts === 1 && scrolls <= 1 && portfolioTileSize(rotating) === portfolioTileSizes.portrait &&
+            portfolioTileSize(wide) === portfolioTileSizes.wide && stream.photos.get(obsolete.id) &&
+            portfolioTileSize(obsolete) === portfolioTileSizes.landscape &&
+            tileSpans(stream, stream.photos.get(rotating.id), 3, 4) && tileSpans(stream, stream.photos.get(wide.id), 4, 2));
+          const box = stream.photos.get(anchor.photoId);
+          const observedY = $("timelineStage").getBoundingClientRect().top + box.top + Math.min(anchor.within, box.height - 1);
+          check("The anchor point remains at the same screen height after repacking", Math.abs(observedY - anchor.screenY) <= 1);
+        } finally {
+          layoutPortfolioStream = arrange;
+          window.scrollTo = realScroll;
+        }
+      } finally { portfolioThumbnailLoaded = applyAspectRatio; }
+
+      const requeueMountedTiles = () => {
+        const tiles = [...$("timelineStage").querySelectorAll("[data-thumb-pid]")];
+        for (const button of tiles){
+          const {size, virtualized, valid, loaded} = button.thumbJob;
+          queueThumb(button, photos.get(Number(button.dataset.thumbPid)), size, {virtualized, valid, loaded});
+        }
+        return tiles;
+      };
+      const beforeScroll = requeueMountedTiles();
+      scrollTo(0, 0); renderPhotoTimeline();
+      const scrolledAway = beforeScroll.filter(button => !button.isConnected);
+      check("An abrupt Portfolio scroll releases unmounted thumbnails synchronously",
+        scrolledAway.length > 0 && scrolledAway.every(button => !thumbQueue.has(button)));
+
+      const beforeView = requeueMountedTiles();
+      window.dispatchEvent(new Event("scroll"));
+      portfolioThumbnailLoaded(rotating, {naturalWidth:800, naturalHeight:500}, ratiosDay);
+      const ratioPendingAtViewChange = photoTimeline.pendingRatios.has(rotating.id);
+      change("timelineView", "timeline");
+      check("A view change releases queued thumbnails in the old stage",
+        beforeView.length > 0 && beforeView.every(button => !button.isConnected && !thumbQueue.has(button)));
+      check("Switching views drops pending Portfolio aspect-ratio adjustments",
+        ratioPendingAtViewChange && !photoTimeline.pendingRatios.size);
+      const beforeReset = requeueMountedTiles();
+      resetPhotoTimeline(false);
+      check("Resetting filters releases every queued thumbnail in the replaced stage",
+        beforeReset.length > 0 && beforeReset.every(button => !button.isConnected && !thumbQueue.has(button)));
+      await settled();
+      const firstTimelinePage = photoTimeline.days.length;
+      scrollTo(0, document.documentElement.scrollHeight); renderPhotoTimeline();
+      await wait(() => photoTimeline.ended && !photoTimeline.loading, "Timeline appends a page at the footer");
+      check("Timeline requests and appends the next page at the computed footer",
+        firstTimelinePage === 8 && photoTimeline.days.length === 16);
+      const beforeExit = requeueMountedTiles();
+      navigatePage("directories");
+      check("Leaving Timeline releases thumbnails from its unmounted days",
+        beforeExit.length > 0 && beforeExit.every(button => !button.isConnected && !thumbQueue.has(button)));
+    } finally {
+      releasePage(); window.fetch = fetchBeforePageFixture;
+    }
+
+    navigatePage("directories");
+    await wait(() => !activeThumbs.size && !activeDetailThumb, "idle thumbnail slots");
+    const sample = document.createElement("section");
+    sample.style.cssText = "position:absolute;top:0;left:0;width:100%;height:2600px";
+    document.body.append(sample); scrollTo(0, 0);
+    const photoFor = (id, version) => ({id, thumb_version:version, filename:id + ".jpg", ext:"jpg",
+      size:1000, width:80, height:80, taken:"2020-01-01 12:00:00"});
+    const sampleTile = (photo, top, options) => {
+      const el = document.createElement("button"); el.className = "timeline-photo";
+      el.style.cssText = "position:absolute;left:5px;width:48px;height:48px;top:" + top + "px";
+      sample.append(el); queueThumb(el, photo, 200, options);
+      return el;
+    };
+    const queueState = (release = "") => fetch("/__thumbnail_queue_state?release=" + release).then(r => r.json());
+    const requested = (report, id, size) => report.requests.some(([pid, s]) => pid === id && (!size || s === size));
+    const waitRequest = async (id, size) => {
+      for (let i = 0; i < 150; i++){
+        const report = await queueState();
+        if (requested(report, id, size)) return report;
+        await delay(20);
+      }
+      throw new Error("Timed out waiting for thumbnail " + id + "/" + (size || ""));
+    };
+    const previewImage = () => $("detail").querySelector("img");
+    const previewError = () => $("detail").querySelector(".preview-error");
+    const dpr = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+    try {
+      const buffered = sampleTile(photoFor(5003), 1610);
+      const nextVisible = sampleTile(photoFor(5004), 1110);
+      const discarded = sampleTile(photoFor(5005), 1130);
+      sampleTile(photoFor(5001), 120);
+      sampleTile(photoFor(5002), 200);
+      const alreadyVisible = sampleTile(photoFor(5006), 830);
+      await waitRequest(5001); const started = await waitRequest(5002);
+      check("Two visible thumbnails start while earlier buffered tiles wait", activeThumbs.size === 2 &&
+        started.active === 2 && started.requests.map(([id]) => id).sort().join() === "5001,5002");
+
+      const queueSample = document.createElement("div");
+      queueSample.style.cssText = "position:absolute;top:4000px";
+      sample.append(queueSample);
+      const tiles = Array.from({length:128}, (_, i) => {
+        const button = document.createElement("button"); button.textContent = "Photo";
+        queueSample.append(button); queueThumb(button, photoFor(8000 + i), 200);
+        return button;
+      });
+      await wait(() => thumbQueue.get(tiles.at(-1))?.priority === 0 && thumbQueue.get(tiles.at(-1))?.near === false,
+        "offscreen thumbnail queue measured");
+      const jobs = tiles.map(button => thumbQueue.get(button));
+      const originalKeys = thumbQueue.keys;
+      let scans = 0;
+      thumbQueue.keys = function(){ scans++; return originalKeys.call(this); };
+      try {
+        for (let i = 0; i < 12; i++){
+          $("timelineStatus").textContent = "Testing status " + i;
+          queueSample.insertBefore(queueSample.lastElementChild, queueSample.firstElementChild);
+          await delay(0);
+        }
+        check("Status changes and repositioning tiles leave all 128 queued jobs untouched",
+          scans === 0 && tiles.every((button, i) => jobs[i] === thumbQueue.get(button)));
+      } finally { delete thumbQueue.keys; }
+
+      await Promise.resolve();
+      const originalPump = pumpThumbs;
+      let releasePumps = 0;
+      pumpThumbs = () => { releasePumps++; originalPump(); };
+      try {
+        removeThumbTree(tiles[0]);
+        removeThumbTree(queueSample);
+        updateVisibleThumbs([]);
+        schedulePump();
+        check("Removing a thumbnail or a subtree immediately releases its pending jobs",
+          tiles.every(button => !thumbQueue.has(button)));
+        await Promise.resolve();
+        check("Removals and visibility updates in the same turn schedule one queue pump", releasePumps === 1);
+      } finally { pumpThumbs = originalPump; }
+
+      const orphan = sampleTile(photoFor(8099), 1100);
+      orphan.remove();
+      nextThumb();
+      check("Selecting a job prunes an unexpectedly detached queued thumbnail", !thumbQueue.has(orphan));
+
+      const intersection = (target, visible) => ({
+        target, time:performance.now(), intersectionRect:{width:visible ? 1 : 0, height:visible ? 1 : 0}
+      });
+      const first = sampleTile(photoFor(8100), 4000, {virtualized:true});
+      const second = sampleTile(photoFor(8101), 4000, {virtualized:true});
+      const third = sampleTile(photoFor(8102), 4000, {virtualized:true});
+      updateVisibleThumbs([intersection(first, false), intersection(second, false), intersection(third, false)]);
+      check("Mounted virtualized tiles enter the FIFO buffer without a near-zone verdict",
+        bufferedThumbQueue.last === third.thumbJob && third.thumbJob.previous === second.thumbJob &&
+        second.thumbJob.previous === first.thumbJob);
+      updateVisibleThumbs([intersection(first, true)]);
+      updateVisibleThumbs([intersection(third, true), intersection(second, true), intersection(first, true)]);
+      check("A new visible batch goes first in registration order while still-visible jobs stay in place",
+        nextThumb() === second.thumbJob && second.thumbJob.next === third.thumbJob && third.thumbJob.next === first.thumbJob);
+      updateVisibleThumbs([intersection(second, false)]);
+      check("A tile leaving the viewport goes to the end of the buffer",
+        nextThumb() === third.thumbJob && bufferedThumbQueue.last === second.thumbJob);
+      third.remove();
+      check("Selection prunes a detached job at the front of the visible queue",
+        nextThumb() === first.thumbJob && !thumbQueue.has(third));
+      removeThumbTree(first); removeThumbTree(second);
+
+      for (const count of [128, 256, 512, 1024]){
+        const group = document.createElement("div");
+        sample.append(group);
+        let examined = 0;
+        const valid = () => { examined++; return true; };
+        const buttons = Array.from({length:count}, (_, i) => {
+          const button = document.createElement("button");
+          group.append(button); queueThumb(button, photoFor(9000 + i), 200, {virtualized:true, valid});
+          return button;
+        });
+        updateVisibleThumbs(buttons.map(button => intersection(button, true)));
+        let inOrder = true;
+        for (const button of buttons){
+          if (nextThumb() !== button.thumbJob) inOrder = false;
+          unqueueThumb(button);
+        }
+        check(`Draining ${count} visible jobs inspects exactly ${count} candidates in order`, inOrder && examined === count);
+        removeThumbTree(group);
+      }
+
+      const heldCard = photoFor(5010), missingCard = photoFor(5011);
+      openDetail(heldCard, [heldCard, missingCard]);
+      const heldImage = previewImage();
+      const busy = await waitRequest(5010, 1400);
+      check("The card starts while both background slots are occupied", busy.active === 3);
+      $("detail").querySelector(".nav.next").click();
+      check("Rapid navigation keeps a single pending detail preview", state.shown.id === 5011 &&
+        previewImage() !== heldImage && !(await queueState()).requests.some(([id]) => id === 5011));
+      await queueState(5010);
+      await wait(() => !previewError().hidden, "missing preview placeholder");
+      check("A 404 shows a placeholder and the previous frame stays detached", previewImage().hidden &&
+        !heldImage.isConnected && previewError().textContent === "Preview unavailable" &&
+        !$("detail").querySelector(".nav.prev").disabled);
+      closeDetail();
+
+      scrollTo(0, 700);
+      await wait(() => thumbQueue.get(nextVisible)?.priority > 0 && thumbQueue.get(buffered)?.priority === 0,
+        "thumbnail visibility updated after scroll");
+      check("A thumbnail already visible before scrolling keeps its place behind the newly visible one",
+        thumbQueue.get(alreadyVisible)?.priority > 0 &&
+        thumbQueue.get(nextVisible).priority > thumbQueue.get(alreadyVisible).priority);
+      removeThumbTree(discarded);
+      check("Removing a single buffered tile releases its job immediately", !thumbQueue.has(discarded));
+      renderStrip([photoFor(8098)]);
+      const oldStripTile = $("strip").querySelector("[data-thumb-pid]");
+      renderStrip([]);
+      check("Replacing the random strip releases its queue while Timeline jobs remain",
+        !thumbQueue.has(oldStripTile) && thumbQueue.has(nextVisible));
+      await queueState(5001);
+      const resumed = await waitRequest(5004);
+      check("The newly visible tile takes the next slot and survives a strip refresh",
+        !requested(resumed, 5003) && !requested(resumed, 5005) && !requested(resumed, 5006));
+      await queueState(5004); await queueState(5002);
+      await wait(() => nextVisible.classList.contains("in") && buffered.classList.contains("in") && !activeThumbs.size,
+        "remaining thumbnails paint");
+      const drained = await queueState();
+      check("Detached tiles send zero requests and a painted tile makes one request",
+        !requested(drained, 5005) && drained.requests.filter(([id]) => id === 5004).length === 1 && drained.peak === 3);
+
+      openDetail(photoFor(5012), []);
+      await wait(() => !previewError().hidden, "unsupported preview placeholder");
+      check("A 415 shows the same placeholder without breaking card actions",
+        previewImage().hidden && !!$("detail").querySelector(".acts [data-a=close]"));
+      closeDetail();
+
+      const featuredCard = photoFor(5013);
+      openDetail(featuredCard, []);
+      await wait(() => !previewImage().hidden, "fullscreen base preview");
+      const base = previewImage();
+      Object.defineProperty(window, "devicePixelRatio", {configurable:true, value:4});
+      const larger = Math.min(2800, innerWidth * 4);
+      toggleFull(photos.get(featuredCard.id));
+      await waitRequest(5013, larger);
+      await queueState(5013);
+      await wait(() => !activeDetailThumb, "failed fullscreen upgrade releases detail slot");
+      check("A failed fullscreen upgrade keeps the loaded base image",
+        full() && previewImage() === base && base.naturalWidth > 0 && previewError().hidden);
+      closeDetail();
+
+      const zoomCard = photoFor(5007);
+      openDetail(zoomCard, []);
+      await wait(() => !previewImage().hidden, "base preview for successful upgrade");
+      toggleFull(photos.get(zoomCard.id));
+      await wait(() => !activeDetailThumb && Number(new URL(previewImage().src).searchParams.get("s")) === larger,
+        "fullscreen preview upgraded");
+      const upgraded = previewImage();
+      document.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape"}));
+      check("A successful fullscreen upgrade displays the loaded image with one HTTP request",
+        !full() && previewImage() === upgraded && upgraded.naturalWidth > 0 &&
+        (await queueState()).requests.filter(([pid, size]) => pid === 5007 && size === larger).length === 1);
+      closeDetail();
+
+      const versioned = photoFor(5014, "old");
+      const tileVersions = [];
+      const mounted = sampleTile(versioned, 1150, {virtualized:true,
+        loaded:image => tileVersions.push(new URL(image.src).searchParams.get("v"))});
+      openDetail(versioned, []);
+      await waitRequest(5014, 200); await waitRequest(5014, 1400);
+      const oldVersion = activeThumbs.get(mounted).image;
+      mergePhoto({...versioned, thumb_version:"new"}, photoVersion + 1);
+      check("Replacing a thumbnail version releases its old image transfer immediately",
+        !activeThumbs.has(mounted) && !oldVersion.hasAttribute("src"));
+      await wait(() => mounted.querySelector(".thumb-image")?.src.endsWith("v=new"), "replacement tile preview");
+      await queueState(5014);
+      await wait(() => !previewImage().hidden && previewImage().src.endsWith("v=new") && !activeThumbs.size,
+        "replacement card preview");
+      check("A superseded image updates neither the current card nor Portfolio geometry",
+        tileVersions.join() === "new" && previewError().hidden && mounted.thumbJob.virtualized &&
+        mounted.querySelectorAll(".thumb-image").length === 1);
+      closeDetail();
+
+      scrollTo(0, 0);
+      await wait(() => scrollY === 0, "scroll reset before testing prefetch");
+      let detachedPaints = 0;
+      const slowPrefetch = sampleTile(photoFor(5008), 1100, {loaded:() => detachedPaints++});
+      const secondPrefetch = sampleTile(photoFor(5009), 1450);
+      const afterScroll = sampleTile(photoFor(5015), 2000);
+      await waitRequest(5008);
+      await wait(() => thumbQueue.get(secondPrefetch)?.near, "both background tiles measured");
+      const prefetch = await queueState();
+      check("Prefetch occupies one slot and reserves the other for the viewport",
+        prefetch.active === 1 && !requested(prefetch, 5009));
+      scrollTo(0, 1500);
+      await wait(() => afterScroll.classList.contains("in"), "new visible tile loads while prefetch is held");
+      const whileHeld = await queueState();
+      check("Scrolling paints a newly visible thumbnail before a slow prefetch finishes",
+        whileHeld.active === 1 && requested(whileHeld, 5015) && !requested(whileHeld, 5009));
+      removeThumbTree(slowPrefetch);
+      await wait(() => secondPrefetch.classList.contains("in"), "prefetch resumes");
+      check("Unmounting a prefetch releases its slot before the old response arrives",
+        detachedPaints === 0 && !slowPrefetch.classList.contains("in") && (await queueState()).active === 1);
+      await queueState(5008);
+
+      Object.defineProperty(document, "hidden", {configurable:true, value:true});
+      try {
+        const inHiddenTab = sampleTile(photoFor(5016), 1700);
+        await wait(() => thumbQueue.get(inHiddenTab)?.priority > 0, "hidden tab queue measured");
+        check("A background tab does not start queued thumbnail requests",
+          !requested(await queueState(), 5016));
+      } finally {
+        delete document.hidden;
+        document.dispatchEvent(new Event("visibilitychange"));
+      }
+      await waitRequest(5016);
+      check("A queued thumbnail resumes when its tab becomes visible", !document.hidden);
+
+      await wait(thumbsIdle, "idle thumbnail slots before canceling both");
+      scrollTo(0, 0);
+      const staleRow = document.createElement("div");
+      sample.append(staleRow);
+      const stale = sampleTile(photoFor(5017), 120);
+      const sibling = sampleTile(photoFor(5018), 145);
+      staleRow.append(stale, sibling);
+      await waitRequest(5017);
+      await waitRequest(5018);
+      const staleImage = activeThumbs.get(stale).image, siblingImage = activeThumbs.get(sibling).image;
+      const lateLoad = staleImage.onload, lateError = staleImage.onerror;
+      staleRow.insertBefore(sibling, stale);
+      check("Moving an in-flight tile within a mounted row preserves its request",
+        activeThumbs.get(sibling)?.image === siblingImage && siblingImage.hasAttribute("src"));
+      removeThumbTree(staleRow);
+      check("Removing a row synchronously cancels both active transfers with an empty waiting queue",
+        !thumbQueue.size && !activeThumbs.size && !staleImage.hasAttribute("src") && !siblingImage.hasAttribute("src") &&
+        !staleImage.onload && !staleImage.onerror);
+
+      const replacement = sampleTile(photoFor(5019), 170);
+      const overlap = await waitRequest(5019);
+      check("A newly visible tile starts while both canceled thumbnails are still held on the server",
+        overlap.active === 3 && activeThumbs.size === 1 && activeThumbs.has(replacement));
+      lateLoad();
+      lateError();
+      removeThumbTree(staleRow);
+      check("Late events and repeated removals leave the replacement slot occupied",
+        activeThumbs.size === 1 && activeThumbs.has(replacement) && !stale.classList.contains("in"));
+      await queueState(5019);
+      await wait(() => replacement.classList.contains("in"), "new viewport paints before old responses");
+      check("The new viewport paints before either abandoned server response",
+        (await queueState()).active === 2 && !sibling.classList.contains("in"));
+      await queueState(5017); await queueState(5018);
+      const revisited = sampleTile(photoFor(5017), 195);
+      await wait(() => revisited.classList.contains("in"), "a remounted tile loads");
+      check("Returning to an unmounted photo creates a working thumbnail",
+        revisited.querySelector(".thumb-image")?.naturalWidth && !stale.classList.contains("in"));
+
+      const movingAway = sampleTile(photoFor(5020), 225, {virtualized:true});
+      await waitRequest(5020);
+      const movingImage = activeThumbs.get(movingAway).image;
+      const page = state.page;
+      state.page = "timeline";
+      try {
+        window.dispatchEvent(new Event("scroll"));
+        cancelAnimationFrame(photoTimeline.frame); photoTimeline.frame = 0;
+        removeThumbTree(movingAway);
+        const finalViewport = sampleTile(photoFor(5021), 250, {virtualized:true});
+        updateVisibleThumbs([intersection(finalViewport, true)]);
+        pumpThumbs();
+        check("A scroll cancellation frees the slot while the viewport is still moving",
+          !activeThumbs.size && thumbQueue.get(finalViewport)?.priority > 0 && thumbCancelTimer);
+        await wait(() => thumbCanceledDuringScroll && !movingImage.hasAttribute("src"),
+          "a transfer still pending after a frame is canceled during scrolling");
+        await waitRequest(5021);
+        check("Once scrolling settles, the final viewport loads while the old server request is held",
+          !thumbCanceledDuringScroll && (await queueState()).active >= 1);
+      } finally {
+        state.page = page;
+        await queueState(5020);
+      }
+
+      await wait(thumbsIdle, "idle thumbnail slots before directional prefetch");
+      const inView = sampleTile(photoFor(8103), 200, {virtualized:true});
+      const aheadFar = sampleTile(photoFor(8104), innerHeight + 260, {virtualized:true});
+      const aheadNear = sampleTile(photoFor(8105), innerHeight + 40, {virtualized:true});
+      const behind = sampleTile(photoFor(8106), -80, {virtualized:true});
+      const direction = thumbScrollDirection, position = thumbScrollPosition;
+      try {
+        state.page = "timeline";
+        thumbScrollPosition = scrollY;
+        thumbScrollDirection = 1;
+        window.dispatchEvent(new Event("scroll"));
+        cancelAnimationFrame(photoTimeline.frame); photoTimeline.frame = 0;
+        const publishWindow = () => {
+          const view = startTimelineThumbWindow();
+          trackTimelineThumb(view, inView, 200, 48);
+          trackTimelineThumb(view, aheadFar, innerHeight + 260, 48);
+          trackTimelineThumb(view, aheadNear, innerHeight + 40, 48);
+          trackTimelineThumb(view, behind, -80, 48);
+          commitTimelineThumbWindow(view);
+        };
+        publishWindow();
+        check("The buffer waits only for the unmeasured tile in the viewport", !nextThumb());
+        updateVisibleThumbs([intersection(inView, true)]);
+        check("Visible work goes before the directional buffer", nextThumb() === inView.thumbJob);
+        unqueueThumb(inView);
+        check("Scrolling chooses the nearest tile ahead even while distant tiles are unmeasured",
+          nextThumb() === aheadNear.thumbJob && aheadFar.thumbJob.priority === undefined);
+        thumbScrollDirection = -1;
+        publishWindow();
+        pumpThumbs();
+        check("Reversing direction loads the opposite buffer while scrolling",
+          activeThumbs.get(behind)?.prefetch && activeThumbs.size === 1 &&
+          thumbQueue.has(aheadNear) && thumbQueue.has(aheadFar));
+      } finally {
+        state.page = page;
+        for (const tile of [inView, aheadFar, aheadNear, behind]) removeThumbTree(tile);
+        thumbScrollDirection = direction;
+        thumbScrollPosition = position;
+        timelineThumbWindow = null;
+        clearTimeout(thumbScrollTimer);
+        thumbScrollTimer = 0;
+      }
+    } finally {
+      Object.defineProperty(window, "devicePixelRatio", dpr);
+      closeDetail(); removeThumbTree(sample);
+      navigatePage("timeline");
+    }
     check("Browser has no script errors", !window.timelineTestErrors.length);
     sessionStorage.setItem("timeline-test-checks", JSON.stringify(checks));
     sessionStorage.setItem("timeline-test-reload", "1");
@@ -1299,6 +2296,180 @@ class DevTools:
                 return response.get("result", {})
 
 
+THUMB_CACHE_SCRIPT = r"""
+<script>
+(() => {
+  const tiles = () => Array.from($("timelineStage").querySelectorAll(".timeline-photo[data-pid]"));
+  const thumb = id => tiles().find(button => Number(button.dataset.pid) === id);
+  const versionIn = url => new URL(url, location.href).searchParams.get("v");
+  const until = async (ready, label) => {
+    for (let i = 0; i < 350; i++){
+      if (ready()) return;
+      await new Promise(resolve => setTimeout(resolve, 16));
+    }
+    throw new Error("Timed out: " + label);
+  };
+
+  window.thumbCacheReady = (async () => {
+    const start = performance.now();
+    photoTimeline.tags.push("httpcache");
+    $("portfolioShowBigPics").click();
+    $("timelineView").value = "portfolio";
+    $("timelineView").onchange();
+    let first, last;
+    await until(() => {
+      const buttons = tiles();
+      const visible = buttons.filter(button => {
+        const box = button.getBoundingClientRect();
+        return box.bottom > 0 && box.top < innerHeight;
+      });
+      const elapsed = Math.round(performance.now() - start);
+      if (visible.some(button => button.classList.contains("in"))) first ??= elapsed;
+      if (photoTimeline.ended && visible.length && visible.every(button => button.classList.contains("in"))) last ??= elapsed;
+      return last !== undefined && !activeThumbs.size && !photoTimeline.layoutFrame &&
+        buttons.every(button => button.classList.contains("in") && versionIn(button.thumbJob.url));
+    }, "real Portfolio thumbnails paint");
+    return {first, last, urls:tiles().map(button => button.thumbJob.url).sort()};
+  })();
+
+  window.checkThumbnailsWithBusySlots = async () => {
+    const known = tiles().slice(0, 3);
+    const sample = document.createElement("section");
+    sample.style.cssText = `position:absolute;top:${scrollY + 120}px;left:5px`;
+    document.body.append(sample);
+    const make = (photo, size) => {
+      const button = document.createElement("button");
+      button.style.cssText = "width:45px;height:45px";
+      sample.append(button);
+      queueThumb(button, photo, size, {virtualized:true});
+      return button;
+    };
+    const returning = original => make(photos.get(Number(original.dataset.pid)), original.thumbJob.size);
+    const release = id => fetch("/__thumbnail_queue_state?release=" + id);
+    const realFetch = window.fetch;
+    const attempted = new Set();
+    try {
+      const held = [make({id:5022}, 200), make({id:5023}, 200)];
+      await until(() => held.every(button => activeThumbs.has(button)), "both tile slots are held");
+      const cached = returning(known[0]);
+      await until(() => cached.querySelector(".thumb-image")?.naturalWidth, "a cached tile paints with both slots held");
+      if (!cached.querySelector("img").src.startsWith("blob:") || !held.every(button => activeThumbs.has(button)))
+        throw new Error("The warm tile did not bypass the busy network queue");
+      const [evictedURL, revalidateURL] = known.slice(1).map(button => button.thumbJob.url);
+      window.fetch = (url, options) => {
+        if (options?.cache === "only-if-cached"){
+          attempted.add(url);
+          if (url === evictedURL) return Promise.reject(new TypeError("Cache entry evicted"));
+          if (url === revalidateURL)
+            return Promise.resolve(new Response("stale", {headers:{"Cache-Control":"private, no-cache"}}));
+        }
+        return realFetch(url, options);
+      };
+      const waiting = [returning(known[1]), returning(known[2])];
+      await until(() => attempted.size === 2 && waiting.every(button => !button.thumbJob.cacheRead),
+        "cache miss and revalidation finish their probes");
+      if (!waiting.every(button => thumbQueue.has(button) && !button.classList.contains("in")))
+        throw new Error("A cache miss or revalidation bypassed the normal tile queue");
+      await release(5022);
+      await until(() => waiting.every(button => button.querySelector(".thumb-image")?.naturalWidth),
+        "both fallback tiles load through the normal queue");
+      return true;
+    } finally {
+      window.fetch = realFetch;
+      removeThumbTree(sample);
+      await Promise.all([release(5022), release(5023)]);
+    }
+  };
+
+  window.openThumbCacheCard = async () => {
+    const day = photoTimeline.days[0], photo = day.allItems[0];
+    await openTimelinePhoto(day, photo.id);
+    const image = $("detail").querySelector("img");
+    await until(() => image.complete && image.naturalWidth > 0, "real photo card thumbnail loads");
+    return {id:photo.id, version:versionIn(image.src)};
+  };
+
+  window.checkThumbReplacement = async (id, previousVersion) => {
+    const day = photoTimeline.days[0], button = thumb(id);
+    const {data, version} = await ask("timeline-thumb-cache-test", timelineDayURL(day, {photo:id}), true);
+    const photo = mergePhoto(data.items[0], version), token = photo.thumb_version;
+    if (token === previousVersion) throw new Error("New file requires a new thumbnail version");
+    mergePhoto({...photo, thumb_version:previousVersion}, version - 1);
+    const image = $("detail").querySelector("img");
+    await until(() => button.classList.contains("in") && versionIn(button.querySelector(".thumb-image").src) === token &&
+      image.complete && image.naturalWidth > 0 && versionIn(image.src) === token && !photoTimeline.layoutFrame,
+      "the mounted thumbnail and open card both show the new version");
+    return {token, sameTile:thumb(id) === button, portrait:image.naturalWidth < image.naturalHeight};
+  };
+})();
+</script>
+"""
+
+
+def add_thumbnail_cache_fixture(folder, photos):
+    rows = []
+    for offset in range(24):
+        pid = 4001 + offset
+        path = Path(folder) / f"httpcache-{pid}.jpg"
+        Image.new("RGB", (320, 240), (offset * 10, 64, 128)).save(path)
+        source = path.stat()
+        rows.append((pid, str(path), path.name, source.st_mtime, source.st_size,
+                     f"2025-06-15 12:00:{offset:02d}", "great" if offset == 0 else None))
+        photos[pid] = path
+    with closing(sqlite3.connect(app.DB_PATH)) as con, con:
+        con.executemany("INSERT INTO photos(id,path,filename,mtime,size,taken,mark,ext,year,month,ym,width,height) "
+                        "VALUES (?,?,?,?,?,?,?,'jpg',2025,6,'2025-06',320,240)", rows)
+        con.executemany("INSERT INTO photo_tags VALUES (?,'httpcache')", [(row[0],) for row in rows])
+
+
+def check_browser_thumbnail_cache(client, origin, photos, requests):
+    def value(expression):
+        result = client.call("Runtime.evaluate", expression=expression, awaitPromise=True, returnByValue=True)
+        if "exceptionDetails" in result:
+            raise AssertionError(result.get("result", {}).get("description", result["exceptionDetails"]))
+        return result["result"].get("value")
+
+    def open_portfolio(visit):
+        url = f"{origin}/__thumbnail_cache_test?visit={visit}#timeline"
+        client.call("Page.navigate", url=url)
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if value(f"location.href === {json.dumps(url)} && !!window.thumbCacheReady"):
+                return value("window.thumbCacheReady")
+            time.sleep(.02)
+        raise AssertionError("The thumbnail cache test page did not start")
+
+    cold = open_portfolio(1)
+    cold_requests = list(requests)
+    if not cold_requests or any(status != 200 or not version for _, status, _, version in cold_requests):
+        raise AssertionError(f"Cold Portfolio did not load versioned thumbnails from Flask: {cold_requests}")
+    warm = open_portfolio(2)
+    if not cold["urls"] or cold["urls"] != warm["urls"] or requests != cold_requests:
+        raise AssertionError(f"Reopening Portfolio requested thumbnails again: {requests[len(cold_requests):]}")
+    if not value("checkThumbnailsWithBusySlots()") or requests != cold_requests:
+        raise AssertionError("Remounting known thumbnails sent more requests to Flask")
+
+    original = value("openThumbCacheCard()")
+    pid, previous_version = original["id"], original["version"]
+    if not previous_version or not any(f"/{pid}?" in url and f"v={previous_version}" in url for url in warm["urls"]):
+        raise AssertionError("The open card and Portfolio did not use the same source version")
+    path = photos[pid]
+    Image.new("RGB", (170, 620), "red").save(path)
+    source = path.stat()
+    with closing(sqlite3.connect(app.DB_PATH)) as con, con:
+        con.execute("UPDATE photos SET mtime=?, size=?, width=170, height=620 WHERE id=?",
+                    (source.st_mtime, source.st_size, pid))
+    after = value(f"checkThumbReplacement({pid}, {json.dumps(previous_version)})")
+    new_sizes = {size for seen_id, status, size, version in requests
+                 if status == 200 and seen_id == pid and version == after["token"]}
+    if not after["sameTile"] or not after["portrait"] or not {"800", "1400"}.issubset(new_sizes):
+        raise AssertionError("Replacing the original did not update both the mounted tile and the open card")
+    return {
+        "cold": {"requests": len(cold_requests), "first_ms": cold["first"], "last_ms": cold["last"]},
+        "warm": {"requests": 0, "first_ms": warm["first"], "last_ms": warm["last"]},
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", type=Path)
@@ -1347,15 +2518,53 @@ def main():
             picture = io.BytesIO()
             Image.new("RGB", size, (104, 118, 91)).save(picture, "JPEG")
             pictures.append(picture.getvalue())
+        cache_photos = {}
+        cache_requests = []
+        held_thumbs = (5001, 5002, 5004, 5008, 5010, 5013, 5014, 5017, 5018, 5019, 5020, 5022, 5023)
+        queue_gates = {pid: threading.Event() for pid in held_thumbs}
+        queue_lock = threading.Lock()
+        queue_state = {"requests": [], "active": 0, "peak": 0}
+
+        @app.app.get("/__thumbnail_queue_state")
+        def thumbnail_queue_state():
+            gate = queue_gates.get(request.args.get("release", type=int))
+            if gate:
+                gate.set()
+            with queue_lock:
+                return jsonify(queue_state)
 
         @app.app.before_request
         def thumbnail():
             if request.path.startswith("/api/thumb/"):
                 pid = int(request.path.rsplit("/", 1)[1])
-                return Response(pictures[pid % 3], mimetype="image/jpeg")
+                if 5001 <= pid <= 5023:
+                    size = request.args.get("s", type=int)
+                    version = request.args.get("v")
+                    with queue_lock:
+                        queue_state["requests"].append((pid, size, version))
+                        queue_state["active"] += 1
+                        queue_state["peak"] = max(queue_state["peak"], queue_state["active"])
+                    try:
+                        gate = queue_gates.get(pid)
+                        if gate and (pid != 5013 or size > 1400) and (pid != 5014 or version == "old"):
+                            if not gate.wait(timeout=8):
+                                return Response(status=503)
+                        if pid == 5011:
+                            return Response(status=404)
+                        if pid == 5012 or pid == 5013 and size > 1400:
+                            return Response(status=415)
+                        return Response(pictures[pid % 3], mimetype="image/jpeg")
+                    finally:
+                        with queue_lock:
+                            queue_state["active"] -= 1
+                if pid not in cache_photos:
+                    return Response(pictures[pid % 3], mimetype="image/jpeg")
 
         @app.app.after_request
         def unordered_timeline(response):
+            if request.endpoint == "api_thumb" and request.view_args["pid"] in cache_photos:
+                cache_requests.append((request.view_args["pid"], response.status_code,
+                                       request.args.get("s"), request.args.get("v")))
             if request.path in ("/api/timeline/photos", "/api/timeline/day") and response.status_code == 200:
                 data = response.get_json()
                 for day in data.get("days", []):
@@ -1368,9 +2577,13 @@ def main():
         @app.app.get("/__timeline_test")
         def harness():
             source = (Path(app.APP_DIR) / "web/index.html").read_text(encoding="utf-8")
-            early = '<script>window.timelineTestErrors=[];window.addEventListener("error",e=>window.timelineTestErrors.push(e.message));</script>'
-            source = source.replace("<script>", early + "<script>", 1)
+            source = source.replace("<script>", EARLY_SCRIPT + "<script>", 1)
             return Response(source.replace("</body>", SCRIPT + "</body>"), mimetype="text/html")
+
+        @app.app.get("/__thumbnail_cache_test")
+        def thumbnail_cache_harness():
+            source = (Path(app.APP_DIR) / "web/index.html").read_text(encoding="utf-8")
+            return Response(source.replace("</body>", THUMB_CACHE_SCRIPT + "</body>"), mimetype="text/html")
 
         server = make_server("127.0.0.1", 0, app.app, threaded=True, request_handler=QuietHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -1424,6 +2637,21 @@ def main():
                                 args.screenshot.parent.mkdir(parents=True, exist_ok=True)
                                 shot = client.call("Page.captureScreenshot", format="png", captureBeyondViewport=False)
                                 args.screenshot.write_bytes(base64.b64decode(shot["data"]))
+                            if report["ok"] and not report["errors"] and report["width"] == args.width:
+                                add_thumbnail_cache_fixture(folder, cache_photos)
+                                origin = f"http://127.0.0.1:{server.server_port}"
+                                try:
+                                    report["thumbnail_cache"] = check_browser_thumbnail_cache(
+                                        client, origin, cache_photos, cache_requests)
+                                    report["checks"].extend([
+                                        "Portfolio loads versioned JPEGs through the real thumbnail endpoint",
+                                        "Reopening Portfolio in a new document makes no thumbnail requests",
+                                        "A fresh local thumbnail bypasses busy network slots",
+                                        "A cache miss or revalidation uses the normal thumbnail queue",
+                                        "Replacing an original updates the mounted tile and open card",
+                                    ])
+                                except AssertionError as error:
+                                    report.update(ok=False, error=str(error))
                             print(json.dumps(report, indent=2, ensure_ascii=True))
                             return int(not report["ok"] or bool(report["errors"]) or report["width"] != args.width)
                         time.sleep(0.05)

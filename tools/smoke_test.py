@@ -372,6 +372,9 @@ def job_checks(db):
     print("\njob status")
     sys.path.insert(0, ROOT)
     import sqlite3
+    from threading import Event
+    from unittest.mock import patch
+
     import jobs
 
     last = api("/api/job")["job"]
@@ -406,6 +409,74 @@ def job_checks(db):
     check("an error reads as failed, with the reason",
           failed["state"] == "failed" and "disk went away" in (failed["note"] or ""),
           str(failed))
+
+    # Let one heartbeat finish its write attempt while a second connection
+    # holds the write lock. A later heartbeat must commit fresh progress.
+    writer_ready = Event()
+    heartbeat_attempted = Event()
+    heartbeat_job = jobs.Job(db, "images")
+    write_status = heartbeat_job._write
+
+    def observe_write(final=False):
+        if final:
+            write_status(final=True)
+        elif writer_ready.wait(5):
+            try:
+                write_status()
+            finally:
+                heartbeat_attempted.set()
+
+    with patch.object(jobs.db_schema, "BUSY_MS", 50), closing(sqlite3.connect(db)) as writer:
+        with patch.object(jobs, "HEARTBEAT", 0.05), \
+                patch.object(heartbeat_job, "_write", observe_write), heartbeat_job as job:
+            writer.execute("BEGIN IMMEDIATE")
+            try:
+                before = api("/api/job")["job"]
+                job.total, job.done = 10, 4
+                writer_ready.set()
+                check("heartbeat attempted a write while locked", heartbeat_attempted.wait(5))
+                blocked = api("/api/job")["job"]
+                check("locked heartbeat leaves the last status intact",
+                      blocked["state"] == "running" and blocked["beat"] == before["beat"]
+                      and blocked["done"] == before["done"], str(blocked))
+            finally:
+                writer.rollback()
+
+            deadline = time.monotonic() + 5
+            now = api("/api/job")["job"]
+            while now["beat"] <= before["beat"] and time.monotonic() < deadline:
+                time.sleep(0.05)
+                now = api("/api/job")["job"]
+            check("heartbeat publishes fresh progress after the lock clears",
+                  now["state"] == "running" and now["beat"] > before["beat"]
+                  and now["done"] == 4 and now["total"] == 10, str(now))
+        after = api("/api/job")["job"]
+        check("recovered pass finishes normally",
+              after["state"] == "done" and after["finished"], str(after))
+
+    # A missed final status stays fresh for a while. Use a separate catalogue
+    # so the later smoke checks can start new passes immediately.
+    final_db = os.path.join(os.path.dirname(db), "locked-final.db")
+    with patch.object(jobs.db_schema, "BUSY_MS", 50), closing(sqlite3.connect(final_db)) as writer:
+        failure = OSError("original scan failure")
+        seen = None
+        failed_job = jobs.Job(final_db, "exif")
+        try:
+            with failed_job:
+                writer.execute("BEGIN IMMEDIATE")
+                raise failure
+        except Exception as exc:
+            seen = exc
+        finally:
+            writer.rollback()
+        check("locked final write preserves the pass exception", seen is failure, repr(seen))
+        try:
+            failed_job._con.execute("SELECT 1")
+        except sqlite3.ProgrammingError:
+            check("locked final write closes the job connection", True)
+        else:
+            failed_job._con.close()
+            check("locked final write closes the job connection", False)
 
     # The launcher's Stop button ends a pass where it stands, so nothing writes
     # a final state: a "running" row whose heartbeat has gone quiet must not

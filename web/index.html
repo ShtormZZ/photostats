@@ -67,6 +67,11 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
    would push the halves of the name apart as well. */
 .brand .mark{margin-right:11px;flex:none}
 .tally{font-family:var(--data);font-size:13px;color:var(--muted);white-space:nowrap}
+.load-error{margin:0;color:var(--safelight);font-size:13px;line-height:1.5}
+.load-error:not(:empty){margin-bottom:8px}
+.stats-load-status{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;
+  padding:8px 20px;border-bottom:1px solid var(--line);background:var(--panel)}
+.stats-load-status .load-error{margin:0}
 .ver{font-family:var(--data);font-size:10px;color:var(--emulsion);align-self:flex-start;
   margin-left:-12px}
 #src{text-decoration:none}
@@ -199,6 +204,7 @@ button.directory-toggle:not(:disabled):hover{background:var(--frame)}
 .timeline-photo > .raw-badge{position:absolute;left:3px;top:3px}
 .timeline-photo .noimg{font:11px var(--data);color:var(--muted)}
 .timeline-photo.in .noimg{display:none}
+.thumb-image{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none}
 .timeline-badge{position:absolute;left:3px;bottom:3px;border-radius:2px;padding:2px 4px;
   background:#16151AD9;color:var(--safelight);font:600 10px var(--body);white-space:nowrap}
 .timeline-annotations{position:absolute;right:3px;bottom:3px;display:flex;gap:3px;pointer-events:none}
@@ -609,10 +615,12 @@ button.directory-toggle:not(:disabled):hover{background:var(--frame)}
 .veil.on{display:flex}
 .detail{background:var(--panel);border:1px solid var(--line);border-radius:4px;max-width:1000px;
   width:100%;max-height:92vh;overflow:auto;display:grid;grid-template-columns:minmax(0,1.5fr) 300px}
-.detail.hide-capture-date .capture-date{display:none}
 /* The picture sits in a frame of its own so the arrows have something to be
    positioned against: over the photograph itself, not over the card. */
 .detail .frame{position:relative;min-width:0;background:#0E0D11}
+.detail .frame.preview-empty{min-height:min(220px,40vh)}
+.detail .preview-error{position:absolute;inset:0;display:grid;place-items:center;padding:24px;
+  text-align:center;color:var(--muted)}
 .detail img{width:100%;height:100%;max-height:92vh;object-fit:contain;background:#0E0D11;display:block;
   cursor:zoom-in}
 .nav{position:absolute;top:50%;transform:translateY(-50%);z-index:2;width:42px;height:66px;
@@ -747,6 +755,10 @@ button.directory-toggle:not(:disabled):hover{background:var(--frame)}
 </header>
 
 <div class="chips off" id="chips"></div>
+<div class="stats-load-status" id="statsLoadStatus" hidden>
+  <p class="load-error" id="statsError" role="status"></p>
+  <button class="tool" id="statsRetry" type="button">Retry</button>
+</div>
 </div>
 
 <main class="photo-timeline" id="photoTimeline" hidden>
@@ -757,8 +769,9 @@ button.directory-toggle:not(:disabled):hover{background:var(--frame)}
       <option value="timeline">Timeline</option>
       <option value="portfolio">Portfolio</option>
     </select></span>
-    <label class="timeline-option portfolio-option"><input id="portfolioHideBorders" type="checkbox" autocomplete="off">Hide day borders</label>
-    <label class="timeline-option portfolio-option"><input id="portfolioHideDates" type="checkbox" autocomplete="off">Hide dates</label>
+    <label class="timeline-option portfolio-option"><input id="portfolioShowBorders" type="checkbox" autocomplete="off">Show day borders</label>
+    <label class="timeline-option portfolio-option"><input id="portfolioShowDates" type="checkbox" autocomplete="off">Show dates</label>
+    <label class="timeline-option portfolio-option"><input id="portfolioShowBigPics" type="checkbox" autocomplete="off">Show big pics</label>
     <div class="grow"></div>
     <details class="timeline-tags" id="timelineTags">
       <summary id="timelineTagsSummary">Tags: all</summary>
@@ -979,6 +992,7 @@ button.directory-toggle:not(:disabled):hover{background:var(--frame)}
         <div class="card-note" id="tlCameraNote"></div>
         <button class="toggle" id="tlCameraSpan">whole archive</button>
       </div>
+      <p class="load-error" id="tlCameraError" role="status"></p>
       <div class="tl" id="tlCamera"></div>
       <div class="tnote" id="tlCameraFoot"></div>
     </section>
@@ -990,6 +1004,7 @@ button.directory-toggle:not(:disabled):hover{background:var(--frame)}
         <div class="card-note" id="tlLensNote"></div>
         <button class="toggle" id="tlLensSpan">whole archive</button>
       </div>
+      <p class="load-error" id="tlLensError" role="status"></p>
       <div class="tl" id="tlLens"></div>
       <div class="tnote" id="tlLensFoot"></div>
     </section>
@@ -1121,6 +1136,7 @@ button.directory-toggle:not(:disabled):hover{background:var(--frame)}
           <div class="grow"></div>
           <div class="card-note" id="geoNote"></div>
         </div>
+        <p class="load-error" id="geoBodyError" role="status"></p>
         <div id="geoBody"></div>
       </section>
     </div>
@@ -1166,8 +1182,10 @@ button.directory-toggle:not(:disabled):hover{background:var(--frame)}
       <div class="grow"></div>
       <button class="toggle" id="reshuffle">others</button>
     </div>
+    <p class="load-error" id="stripError" role="status"></p>
     <div class="strip" id="strip"></div>
 
+    <p class="load-error" id="listError" role="status"></p>
     <div class="lhead">
       <span>Taken</span><span>File</span><span class="c-tags">Tags</span>
       <span class="c-cam">Camera</span>
@@ -1179,7 +1197,7 @@ button.directory-toggle:not(:disabled):hover{background:var(--frame)}
 </div>
 
 <div class="veil" id="veil"><div class="detail" id="detail"></div></div>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status"></div>
 
 <script>
 const NONE = "__none__";
@@ -1211,17 +1229,210 @@ const state = {filters:{}, eq:false, sort:"taken", dir:"asc", view:"files",
                // appears and then vanishes is better than one that fails.
                files:false};
 const ctl = {};
+const photos = new Map();
+const photoVersions = new WeakMap();
+const thumbnailVersions = new WeakMap();
+const photoSaves = new Map();
+const photoReads = new Set();
+const editablePhotoFields = {mark:"mark", rating:"mark", tags:"tags", comment:"comment"};
+let photoVersion = 0, photoSelectionVersion = 0, bulkTagVersion = 0, bulkTagSave = null;
+let photoPruneQueued = false, photoPruneAfterReads = false;
+
+const photoDay = photo => (photo.taken || "").slice(0, 10);
+
+function mergePhoto(data, version = photoVersion){
+  const photo = photos.get(data.id);
+  if (!photo){
+    photos.set(data.id, data);
+    if (Object.hasOwn(data, "thumb_version")) thumbnailVersions.set(data, version);
+    return data;
+  }
+  const saved = photoVersions.get(photo);
+  const changes = {};
+  for (const [key, value] of Object.entries(data)){
+    const field = editablePhotoFields[key];
+    if (field && (saved?.[field] > version || photoSaves.get(photo)?.has(field))) continue;
+    if (key === "thumb_version" && thumbnailVersions.get(photo) > version) continue;
+    changes[key] = value;
+  }
+  if (Object.hasOwn(changes, "thumb_version")) thumbnailVersions.set(photo, version);
+  applyPhotoChanges(photo, changes);
+  return photo;
+}
+
+function applyPhotoChanges(photo, changes){
+  const {mark, rating, tags, comment} = photo;
+  const thumbnailChanged = Object.hasOwn(changes, "thumb_version") && photo.thumb_version !== changes.thumb_version;
+  const inPortfolio = photoTimeline.portfolioStream?.photos.has(photo.id);
+  const geometryChanged = inPortfolio && (thumbnailChanged || ["width", "height", "sharp_center_l", "sharp_edge_l"]
+    .some(field => Object.hasOwn(changes, field) && changes[field] !== photo[field]));
+  const beforeSize = geometryChanged && portfolioTileSize(photo);
+  const day = geometryChanged && photoDay(photo);
+  const fillerChanged = inPortfolio &&
+    ["color_hex", "filename", "camera", "lens", "focal", "shutter", "iso"]
+      .some(field => Object.hasOwn(changes, field) && changes[field] !== photo[field]);
+  Object.assign(photo, changes);
+  const ratingChanged = photo.mark !== mark || photo.rating !== rating;
+  const tagsChanged = String(photo.tags || "") !== String(tags || "");
+  const commentChanged = photo.comment !== comment;
+  if (ratingChanged) refreshRating(photo);
+  if (tagsChanged) refreshTags(photo);
+  if (commentChanged || (Object.hasOwn(changes, "comment") && photoSaves.get(photo)?.has("comment")))
+    refreshComment(photo, comment);
+  if (ratingChanged || tagsChanged || commentChanged) refreshTimelineAnnotations(photo);
+  if (ratingChanged || tagsChanged || fillerChanged) invalidatePortfolioFillers(photo.id);
+  if (thumbnailChanged){
+    photoTimeline.sourceRatios.delete(photo.id);
+    photoTimeline.pendingRatios.delete(photo.id);
+    refreshPhotoThumbnails(photo);
+  }
+  if (beforeSize && portfolioTileSize(photo) !== beforeSize) schedulePortfolioLayout(photoTimeline.dayIndices.get(day));
+}
+
+function commitPhotoChanges(photo, field, changes){
+  const saved = photoVersions.get(photo) || {};
+  saved[field] = ++photoVersion;
+  photoVersions.set(photo, saved);
+  applyPhotoChanges(photo, changes);
+}
+
+function prunePhotos(){
+  if (photoPruneQueued) return;
+  photoPruneQueued = true;
+  queueMicrotask(() => {
+    photoPruneQueued = photoPruneAfterReads = false;
+    const live = new Set();
+    const keep = items => items?.forEach(photo => live.add(photo.id));
+    keep(listItems); keep(stripItems); keep(state.deck);
+    if (state.shown) live.add(state.shown.id);
+    for (const photo of photoSaves.keys()) live.add(photo.id);
+    for (const day of photoTimeline.days){
+      keep(day.candidates); keep(day.allItems); keep(day.details);
+    }
+    for (const [id, photo] of photos){
+      if (live.has(id)) continue;
+      // A pending read can bring a previously edited photo back into view.
+      if (photoReads.size && photoVersions.has(photo)) photoPruneAfterReads = true;
+      else photos.delete(id);
+    }
+  });
+}
+
+const photoEditors = {mark:".rate", tags:".tagctl", comment:".notebox"};
+const photoNodes = (selector, id) => document.querySelectorAll(selector + '[data-pid="' + id + '"]');
+const photoIsSaving = (photo, field) => !!photoSaves.get(photo)?.has(field) ||
+  field === "tags" && bulkTagSave?.day === photoDay(photo);
+
+function syncPhotoEditor(el, photo, field){
+  const saving = photoIsSaving(photo, field);
+  el.classList.toggle("busy", saving);
+  el.setAttribute("aria-busy", String(saving));
+  const input = el.querySelector("input, textarea");
+  if (input) input.readOnly = saving;
+}
+
+function startPhotoSave(photo, field){
+  if (photoIsSaving(photo, field)) return false;
+  const pending = photoSaves.get(photo) || new Set();
+  pending.add(field);
+  photoSaves.set(photo, pending);
+  photoNodes(photoEditors[field], photo.id).forEach(el => syncPhotoEditor(el, photo, field));
+  return true;
+}
+
+function endPhotoSave(photo, field){
+  const pending = photoSaves.get(photo);
+  pending.delete(field);
+  if (!pending.size) photoSaves.delete(photo);
+  photoNodes(photoEditors[field], photo.id).forEach(el => syncPhotoEditor(el, photo, field));
+  prunePhotos();
+}
+
+class HttpError extends Error {
+  constructor(status, data, fallback = "Server returned HTTP " + status + "."){
+    super(typeof data?.error === "string" && data.error.trim() ? data.error : fallback);
+    this.name = "HttpError";
+    this.status = status;
+    this.data = data;
+  }
+}
+
+async function requestJSON(url, options){
+  const response = await fetch(url, options);
+  const type = (response.headers.get("Content-Type") || "").split(";")[0].trim();
+  let data;
+  if (/^application\/(?:[\w.+-]+\+)?json$/i.test(type)){
+    try {
+      data = await response.json();
+    } catch (e){
+      if (e.name === "AbortError") throw e;
+      if (response.ok)
+        throw new HttpError(response.status, null, "Invalid JSON response (HTTP " + response.status + ").");
+    }
+  } else if (response.ok){
+    throw new HttpError(response.status, null, "Expected JSON from the server (HTTP " + response.status + ").");
+  }
+  if (!response.ok || data?.ok === false) throw new HttpError(response.status, data);
+  if (!data || typeof data !== "object" || Array.isArray(data))
+    throw new HttpError(response.status, null, "Unexpected JSON response (HTTP " + response.status + ").");
+  return data;
+}
+
+async function postJSON(url, body){
+  const data = await requestJSON(url, {method:"POST", body});
+  if (data?.ok !== true) throw new Error("Missing confirmation from the server");
+  return data;
+}
 
 /* The previous request of the same kind is cancelled: while the old selection
    was loading, the user may already have clicked a different bar. */
-function ask(key, url){
-  if (ctl[key]) ctl[key].abort();
-  ctl[key] = new AbortController();
-  return fetch(url, {signal: ctl[key].signal}).then(r => r.json());
+async function ask(key, url, readPhotos = false){
+  ctl[key]?.abort();
+  const controller = ctl[key] = new AbortController();
+  const timelineSelection = readPhotos && key.startsWith("timeline-");
+  if (readPhotos) photoReads.add(controller);
+  try {
+    for (;;){
+      const version = readPhotos ? ++photoVersion : photoVersion;
+      const selectionVersion = photoSelectionVersion, bulkVersion = bulkTagVersion;
+      const data = await requestJSON(url, {signal:controller.signal});
+      if (!readPhotos) return data;
+      // The bulk reply covers photos already in the store. Wait before
+      // admitting more records, then reread a snapshot that crossed the edit.
+      if (bulkTagSave) await bulkTagSave.task.catch(() => {});
+      controller.signal.throwIfAborted();
+      if (bulkVersion === bulkTagVersion && (!timelineSelection || selectionVersion === photoSelectionVersion))
+        return {data, version};
+    }
+  } finally {
+    if (ctl[key] === controller) delete ctl[key];
+    // Let the caller render this photo response before reclaiming records.
+    if (readPhotos && photoReads.delete(controller) && !photoReads.size && photoPruneAfterReads)
+      setTimeout(prunePhotos, 0);
+    controller.signal.throwIfAborted();
+  }
 }
-const quiet = e => { if (e.name !== "AbortError") console.error(e); };
 const $ = id => document.getElementById(id);
 const nf = n => (n||0).toLocaleString("en-US");
+
+function requestMessage(error, message){
+  return error instanceof HttpError ? message + " " + error.message : message;
+}
+
+async function loadPanel(key, url, panel, message, render, readPhotos = false){
+  const status = $(panel + "Error");
+  try {
+    render(await ask(key, url, readPhotos));
+    status.textContent = "";
+    return true;
+  } catch (e){
+    if (e.name !== "AbortError"){
+      const previous = $(panel).childElementCount ? " Previous results are still shown." : "";
+      status.textContent = requestMessage(e, message) + previous;
+    }
+    return false;
+  }
+}
 
 /* A filter value is always an array, even when one thing is picked. That way a
    multiple selection needs no branch of its own anywhere except the text on the
@@ -1609,8 +1820,8 @@ function drawMap(body, d){
 }
 
 function loadGeo(){
-  ask("geo", "/api/geo?" + params({level: state.geoLevel}))
-    .then(renderGeo).catch(quiet);
+  return loadPanel("geo", "/api/geo?" + params({level: state.geoLevel}),
+    "geoBody", "Could not load places.", renderGeo);
 }
 
 /* ---------- gear timeline ----------
@@ -1722,12 +1933,16 @@ function renderTimeline(ids, data, param){
 }
 
 function loadTimeline(dim, ids){
-  if (!state.filters[dim]){          // nothing picked — no request needed
+  const key = "tl" + dim;
+  if (!picked(dim).length){          // nothing picked — no request needed
+    ctl[key]?.abort();
+    $(ids.box + "Error").textContent = "";
     renderTimeline(ids, null, dim);
     return;
   }
-  ask("tl" + dim, "/api/timeline?" + params({dim: dim, top: 1, span: state.tlSpan}))
-    .then(d => renderTimeline(ids, d, dim)).catch(quiet);
+  $(ids.box).querySelector(":scope > .hint")?.remove();
+  return loadPanel(key, "/api/timeline?" + params({dim: dim, top: 1, span: state.tlSpan}),
+    ids.box, "Could not load the " + dim + " timeline.", d => renderTimeline(ids, d, dim));
 }
 
 /* ---------- vertical bars ---------- */
@@ -1861,6 +2076,40 @@ function bumpRating(from, to){
   renderRating(items);
 }
 
+let photoCountsSnapshot = 0, photoCountsQuery;
+
+function renderPhotoCounts(charts, query){
+  renderRating(charts.rating || []);
+  renderTags(charts.tags || []);
+  photoCountsQuery = query;
+  photoCountsSnapshot++;
+}
+
+function refreshPhotoCounts(query = params().toString()){
+  const version = photoSelectionVersion;
+  return ask("photo-counts", "/api/stats?" + query).then(data => {
+    if (state.page !== "statistics" || query !== params().toString() || version !== photoSelectionVersion) return;
+    if (!data.charts && !data.empty) throw new Error("Invalid statistics response");
+    renderPhotoCounts(data.charts || {}, query);
+  }).catch(e => {
+    if (e.name !== "AbortError" && state.page === "statistics" && query === params().toString())
+      toast(requestMessage(e, "Could not update the rating and tag counts."));
+  });
+}
+
+function updatePhotoCounts(it, snapshot, patch){
+  photoSelectionVersion++;
+  if (state.page !== "statistics") { state.statsLoaded = false; return; }
+  if (ctl.stats) return;             // the full load will detect the intervening write
+  const query = params().toString();
+  const inSelection = listPhotoQuery === query && listItems.includes(it) ||
+                      stripPhotoQuery === query && stripItems.includes(it);
+  if (snapshot === photoCountsSnapshot && photoCountsQuery === query && inSelection &&
+      !picked("rating").length && !picked("tag").length && !ctl["photo-counts"]){
+    patch();
+  } else refreshPhotoCounts(query);
+}
+
 /* One control, used in the list, over a thumbnail and in the large view. Every
    copy on screen showing the same photo is refreshed, so rating it in one place
    does not leave a stale row somewhere else. */
@@ -1910,34 +2159,34 @@ function ratingControl(it){
     wrap.appendChild(lab);
   }
   wrap.classList.toggle("set", !!cur);
+  syncPhotoEditor(wrap, it, "mark");
   return wrap;
 }
 
 /* Clicking the value a photo already has clears it — the same button both sets
    and unsets, so there is no separate "clear" nobody would look for. */
 function setMark(it, value){
+  it = photos.get(it.id) || mergePhoto(it);
+  if (!startPhotoSave(it, "mark")) return;
   const before = effRating(it);
+  const snapshot = photoCountsSnapshot;
   const next = (it.mark === value) ? "" : value;
-  document.querySelectorAll('.rate[data-pid="' + it.id + '"]')
-    .forEach(el => el.classList.add("busy"));
-  fetch("/api/mark/" + it.id + "?value=" + encodeURIComponent(next), {method: "POST"})
-    .then(r => r.json())
+  return postJSON("/api/mark/" + it.id + "?value=" + encodeURIComponent(next))
     .then(r => {
-      if (!r.ok){ toast(r.error || "Could not save the rating"); return; }
-      it.mark = r.mark;
-      it.rating = r.rating;
+      if (!Object.hasOwn(r, "mark") || !Object.hasOwn(r, "rating")) throw new Error("Invalid rating response");
+      commitPhotoChanges(it, "mark", {mark:r.mark, rating:r.rating});
       const after = effRating(it);
-      if (after !== before) bumpRating(before, after);
-      refreshRating(it);
-      if (after !== before) refreshTimelinePhoto(it);
+      if (after !== before){
+        updatePhotoCounts(it, snapshot, () => bumpRating(before, after));
+        refreshTimelinePhoto(it);
+      }
     })
-    .catch(() => toast("Could not save the rating"))
-    .finally(() => document.querySelectorAll('.rate[data-pid="' + it.id + '"]')
-      .forEach(el => el.classList.remove("busy")));
+    .catch(e => toast(requestMessage(e, "Could not save the rating.")))
+    .finally(() => endPhotoSave(it, "mark"));
 }
 
 function refreshRating(it){
-  document.querySelectorAll('.rate[data-pid="' + it.id + '"]')
+  photoNodes(".rate", it.id)
     .forEach(old => old.replaceWith(ratingControl(it)));
 }
 
@@ -2010,7 +2259,7 @@ function tagControl(it){
     x.textContent = "×";
     x.title = "Remove this tag";
     x.onclick = ev => { ev.stopPropagation();
-                        saveTags(it, list.filter(v => v !== t)); };
+                        saveTags(it, tagsOf(it).filter(v => v !== t)); };
     chip.appendChild(x);
     box.appendChild(chip);
   });
@@ -2020,6 +2269,7 @@ function tagControl(it){
     f.className = "full";
     f.textContent = TAG_MAX + " is the limit — remove one to add another";
     box.appendChild(f);
+    syncPhotoEditor(box, it, "tags");
     return box;
   }
 
@@ -2032,6 +2282,7 @@ function tagControl(it){
   sug.className = "tagsug";
   box.append(inp, sug);
   wireSuggest(it, list, inp, sug);
+  syncPhotoEditor(box, it, "tags");
   return box;
 }
 
@@ -2046,11 +2297,13 @@ function wireSuggest(it, list, inp, sug){
   };
 
   const add = raw => {
+    if (photoIsSaving(it, "tags")) return;
     const t = tagClean(raw);
     if (!t) return;
     if (!TAG_OK.test(t) || t.length > TAG_LEN){ toast(TAG_RULE + "."); return; }
-    if (list.includes(t)){ inp.value = ""; close(); return; }
-    saveTags(it, list.concat(t));
+    const current = tagsOf(it);
+    if (current.includes(t)){ inp.value = ""; close(); return; }
+    saveTags(it, current.concat(t));
   };
 
   const draw = () => {
@@ -2079,13 +2332,24 @@ function wireSuggest(it, list, inp, sug){
   };
 
   const suggest = () => {
-    ask("tagsug", "/api/tags?limit=8&q=" + encodeURIComponent(inp.value.trim()))
+    const query = inp.value.trim();
+    const active = () => document.activeElement === inp && inp.value.trim() === query;
+    ask("tagsug", "/api/tags?limit=8&q=" + encodeURIComponent(query))
       .then(d => {
+        if (!active()) return;
         items = (d.items || []).filter(t => !list.includes(t.tag));
         sel = -1;
         draw();
       })
-      .catch(quiet);
+      .catch(e => {
+        if (e.name === "AbortError" || !active()) return;
+        close();
+        const note = document.createElement("div");
+        note.className = "hint";
+        note.textContent = "Suggestions unavailable. Type a tag to add it.";
+        sug.appendChild(note);
+        sug.classList.add("on");
+      });
   };
 
   inp.oninput = () => { clearTimeout(timer); timer = setTimeout(suggest, 160); };
@@ -2114,45 +2378,44 @@ function wireSuggest(it, list, inp, sug){
 }
 
 function saveTags(it, next){
+  it = photos.get(it.id) || mergePhoto(it);
+  if (!startPhotoSave(it, "tags")) return;
   const before = tagsOf(it);
+  const snapshot = photoCountsSnapshot;
   const p = new URLSearchParams();
   next.forEach(t => p.append("tag", t));
-  const busy = on => document.querySelectorAll('.tagctl[data-pid="' + it.id + '"]')
-    .forEach(el => el.classList.toggle("busy", on));
-  busy(true);
-  fetch("/api/tags/" + it.id + "?" + p.toString(), {method: "POST"})
-    .then(r => r.json())
+  return postJSON("/api/tags/" + it.id + "?" + p.toString())
     .then(r => {
-      if (!r.ok){ toast(r.error || "Could not save the tags"); return; }
-      it.tags = r.tags.join(",");
-      // The same photo can be two objects at once — one from the list, one from
-      // the random strip — and the card may have been opened from either. The
-      // row would keep its old tags until the next reload otherwise.
-      listItems.forEach(p => { if (p.id === it.id) p.tags = it.tags; });
-      bumpTags(before, r.tags);
-      refreshTags(it);
-      refreshTimelineAnnotations(it);
-      refreshTimelinePhoto(it);
+      if (!Array.isArray(r.tags)) throw new Error("Invalid tags response");
+      commitPhotoChanges(it, "tags", {tags:r.tags.join(",")});
+      if (before.length !== r.tags.length || before.some(tag => !r.tags.includes(tag))){
+        updatePhotoCounts(it, snapshot, () => bumpTags(before, r.tags));
+        refreshTimelinePhoto(it);
+      }
     })
-    .catch(() => toast("Could not save the tags"))
-    .finally(() => busy(false));
+    .catch(e => toast(requestMessage(e, "Could not save the tags.")))
+    .finally(() => endPhotoSave(it, "tags"));
 }
 
 function refreshTags(it){
   const text = tagsOf(it).join(" ");
-  document.querySelectorAll('.c-tags[data-pid="' + it.id + '"]').forEach(el => {
+  photoNodes(".c-tags", it.id).forEach(el => {
     el.textContent = text;
     el.title = text;
   });
-  document.querySelectorAll('.tagctl[data-pid="' + it.id + '"]').forEach(old => {
+  photoNodes(".tagctl", it.id).forEach(old => {
     // A control is replaced whole, so the one being typed in has to be handed
     // its focus back — otherwise adding a tag drops you out of the field and
     // the second tag is typed into the page.
     const typing = old.contains(document.activeElement);
+    const draft = photoSaves.get(it)?.has("tags") ? "" : old.querySelector("input")?.value;
     const neu = tagControl(it);
     old.replaceWith(neu);
-    const inp = typing ? neu.querySelector("input") : null;
-    if (inp) inp.focus();
+    const inp = neu.querySelector("input");
+    if (inp){
+      if (draft) inp.value = draft;
+      if (typing) inp.focus();
+    }
   });
 }
 
@@ -2236,81 +2499,409 @@ function commentEditor(it){
 }
 
 function saveComment(it, text){
-  const boxes = () => document.querySelectorAll(".notebox");
-  boxes().forEach(b => b.classList.add("busy"));
-  fetch("/api/comment/" + it.id, {method: "POST", body: new URLSearchParams({text})})
-    .then(r => r.json())
+  it = photos.get(it.id) || mergePhoto(it);
+  if (!startPhotoSave(it, "comment")) return;
+  return postJSON("/api/comment/" + it.id, new URLSearchParams({text}))
     .then(r => {
-      if (!r.ok){ toast(r.error || "Could not save the comment"); return; }
-      // As with tags, the same photo can be several objects at once — in the
-      // list, in the strip, in the deck the card flips through.
-      [listItems, stripItems, state.deck || []].forEach(set =>
-        set.forEach(p => { if (p.id === it.id) p.comment = r.comment; }));
-      it.comment = r.comment;
-      refreshComment(it);
-      refreshTimelineAnnotations(it);
+      if (!Object.hasOwn(r, "comment")) throw new Error("Invalid comment response");
+      commitPhotoChanges(it, "comment", {comment:r.comment});
     })
-    .catch(() => toast("Could not save the comment"))
-    .finally(() => boxes().forEach(b => b.classList.remove("busy")));
+    .catch(e => toast(requestMessage(e, "Could not save the comment.")))
+    .finally(() => endPhotoSave(it, "comment"));
 }
 
-function refreshComment(it){
-  document.querySelectorAll('.note[data-pid="' + it.id + '"]').forEach(el => {
+function refreshComment(it, before){
+  photoNodes(".note", it.id).forEach(el => {
     el.hidden = !it.comment;
     el.title = it.comment || "";
   });
   // The server may have tidied the text — squeezed spaces, dropped a control
   // character — and the card should show what was stored, not what was typed.
-  const ta = document.querySelector(".notebox textarea");
-  if (ta && state.shown && state.shown.id === it.id && document.activeElement !== ta){
-    ta.value = it.comment || "";
-    ta.dispatchEvent(new Event("input"));
+  photoNodes(".notebox", it.id).forEach(el => {
+    const ta = el.querySelector("textarea");
+    if (ta.value === (before || "") || photoIsSaving(it, "comment")){
+      ta.value = it.comment || "";
+      ta.dispatchEvent(new Event("input"));
+    }
+  });
+}
+
+/* ---------- thumbnail loading ---------- */
+const THUMB_SLOTS = 2;
+const thumbQueue = new Map();
+const measuringThumbQueue = {first:null, last:null};
+const visibleThumbQueue = {first:null, last:null};
+const bufferedThumbQueue = {first:null, last:null};
+const activeThumbs = new Map();
+const loadedThumbURLs = new Set();
+const scrollCanceledImages = [];
+let thumbCacheReads = 0;
+let thumbPriority = 0, thumbOrder = 0;
+let thumbPrefetching = false, thumbScrollTimer = 0;
+let thumbCancelTimer = 0;
+let thumbCanceledDuringScroll = false;
+let thumbScrollPosition = 0, thumbScrollDirection = 1, timelineThumbWindow = null;
+let thumbPumpQueued = false;
+let detailPreview = null, pendingDetailThumb = null, activeDetailThumb = null;
+
+function thumbnailURL(photo, size){
+  const url = "/api/thumb/" + photo.id + "?s=" + size;
+  return photo.thumb_version ? url + "&v=" + encodeURIComponent(photo.thumb_version) : url;
+}
+
+function unlinkThumb(job){
+  const {queue, previous, next} = job;
+  if (!queue) return;
+  if (previous) previous.next = next; else queue.first = next;
+  if (next) next.previous = previous; else queue.last = previous;
+  job.queue = job.previous = job.next = null;
+}
+
+function linkThumb(job, queue, before = null){
+  const previous = before ? before.previous : queue.last;
+  job.queue = queue;
+  job.previous = previous;
+  job.next = before;
+  if (previous) previous.next = job; else queue.first = job;
+  if (before) before.previous = job; else queue.last = job;
+}
+
+function updateBufferedThumb(job){
+  if (job.priority !== 0) return;
+  if (job.near){
+    if (!job.queue) linkThumb(job, bufferedThumbQueue);
+  } else unlinkThumb(job);
+}
+
+function schedulePump(){
+  if (thumbPumpQueued) return;
+  thumbPumpQueued = true;
+  queueMicrotask(() => {
+    thumbPumpQueued = false;
+    pumpThumbs();
+  });
+}
+
+function updateVisibleThumbs(entries){
+  const priority = ++thumbPriority;
+  const entered = new Set();
+  for (const entry of entries){
+    const job = thumbQueue.get(entry.target);
+    if (!job || entry.time < job.queuedAt) continue;
+    if (!job.el.isConnected){
+      unqueueThumb(job.el);
+      entered.delete(job);
+      continue;
+    }
+    const {width, height} = entry.intersectionRect;
+    if (width && height){
+      if (job.priority > 0) continue;
+      unlinkThumb(job);
+      job.priority = priority;
+      entered.add(job);
+    } else if (job.priority !== 0){
+      unlinkThumb(job);
+      entered.delete(job);
+      job.priority = 0;
+      updateBufferedThumb(job);
+    }
+  }
+  // Newly visible jobs come first, in registration order within this delivery.
+  const before = visibleThumbQueue.first;
+  for (const job of [...entered].sort((a, b) => a.order - b.order)){
+    linkThumb(job, visibleThumbQueue, before);
+    checkCachedThumb(job);
+  }
+  schedulePump();
+}
+
+const visibleThumbs = new IntersectionObserver(updateVisibleThumbs, {threshold:[0, .001]});
+const statisticsThumbsNear = new IntersectionObserver(entries => {
+  for (const entry of entries){
+    const job = thumbQueue.get(entry.target);
+    if (!job || entry.time < job.queuedAt) continue;
+    job.near = entry.isIntersecting && entry.boundingClientRect.width > 0 && entry.boundingClientRect.height > 0;
+    updateBufferedThumb(job);
+  }
+  schedulePump();
+}, {rootMargin:"700px 0px 900px"});
+
+function queueThumb(el, photo, size, {virtualized = false, valid, loaded} = {}){
+  unqueueThumb(el);
+  cancelThumb(el);
+  const job = {el, size, url:thumbnailURL(photo, size), valid, loaded, virtualized,
+    queuedAt:performance.now(), order:++thumbOrder, near:virtualized,
+    queue:null, previous:null, next:null};
+  el.dataset.thumbPid = photo.id;
+  el.thumbJob = job;
+  thumbQueue.set(el, job);
+  linkThumb(job, measuringThumbQueue);
+  visibleThumbs.observe(el);
+  if (!virtualized) statisticsThumbsNear.observe(el);
+}
+
+function unqueueThumb(el){
+  const job = thumbQueue.get(el);
+  if (!job) return false;
+  thumbQueue.delete(el);
+  job.cacheRead?.abort();
+  unlinkThumb(job);
+  visibleThumbs.unobserve(el);
+  if (!job.virtualized) statisticsThumbsNear.unobserve(el);
+  return true;
+}
+
+function releaseThumbs(root){
+  if (!thumbQueue.size && !activeThumbs.size) return;
+  const release = el => {
+    const queued = unqueueThumb(el);
+    return cancelThumb(el) || queued;
+  };
+  let released = release(root);
+  for (const el of root.querySelectorAll("[data-thumb-pid]")){
+    if (release(el)) released = true;
+  }
+  if (released) schedulePump();
+}
+
+function removeThumbTree(root){
+  releaseThumbs(root);
+  root.remove();
+}
+
+function refreshPhotoThumbnails(photo){
+  let refreshWindow = false;
+  for (const el of document.querySelectorAll(`[data-thumb-pid="${photo.id}"]`)){
+    const {size, virtualized, valid, loaded} = el.thumbJob;
+    el.querySelector(".thumb-image")?.remove();
+    el.classList.remove("in");
+    queueThumb(el, photo, size, {virtualized, valid, loaded});
+    if (virtualized) refreshWindow = true;
+  }
+  if (refreshWindow) schedulePhotoTimeline();
+  if (state.shown === photo && detailPreview?.photo === photo) loadDetailPreview(photo);
+}
+
+function nextReadyThumb(list){
+  for (let job = list.first; job; ){
+    const next = job.next;
+    if (!job.el.isConnected || (job.valid && !job.valid())) unqueueThumb(job.el);
+    else if (!job.cacheRead) return job;
+    job = next;
   }
 }
 
-/* ---------- preview strip ----------
-   Thumbnails are loaded strictly one at a time: a browser holds no more than six
-   connections to a server, and a parallel batch of pictures would block clicks on
-   the charts. */
-let thumbGen = 0;
-const thumbQ = [];
-let thumbBusy = false;
-
-/* Every thumbnail — in the strip and in the expanded rows alike — goes through
-   one queue, one at a time: a browser holds no more than six connections to a
-   server, and a parallel batch of pictures would block clicks on the charts.
-   Changing the selection raises the generation number, and anything still
-   loading is cancelled. */
-function queueThumb(el, id, size, valid = null, loaded = null){
-  thumbQ.push({el, id, size, gen: thumbGen, valid, loaded});
-  pumpThumbs();
+function startTimelineThumbWindow(){
+  return {position:scrollY, height:innerHeight, direction:thumbScrollDirection, waiting:[], ahead:[], behind:[]};
 }
 
-async function pumpThumbs(){
-  if (thumbBusy) return;
-  thumbBusy = true;
-  while (thumbQ.length){
-    const job = thumbQ.shift();
-    const wanted = () => job.valid ? job.valid() : job.gen === thumbGen;
-    if (!wanted()) continue;
-    await new Promise(done => {
-      const img = new Image();
-      img.onload = () => {
-        if (wanted()){
-          job.el.style.backgroundImage = "url(" + img.src + ")";
-          job.el.classList.add("in");
-          if (job.loaded) job.loaded(img);
-        }
-        done();
-      };
-      img.onerror = done;
-      img.src = "/api/thumb/" + job.id + "?s=" + job.size;
-    });
+function trackTimelineThumb(view, el, top, height){
+  const job = thumbQueue.get(el);
+  if (!job) return;
+  const bottom = top + height;
+  if (bottom > 0 && top < view.height){
+    if (job.priority === undefined) view.waiting.push(job);
+    return;
   }
-  thumbBusy = false;
+  if (job.priority > 0){
+    // The last observer delivery can describe the previous scroll position.
+    unlinkThumb(job);
+    job.priority = 0;
+    updateBufferedThumb(job);
+  }
+  const below = top >= view.height;
+  const distance = below ? top - view.height : -bottom;
+  if (distance < (below ? 900 : 700))
+    (below === (view.direction > 0) ? view.ahead : view.behind).push({job, distance});
 }
 
-let stripItems = [];
+function commitTimelineThumbWindow(view){
+  const farthestFirst = (a, b) => b.distance - a.distance || b.job.order - a.job.order;
+  view.ahead.sort(farthestFirst);
+  view.behind.sort(farthestFirst);
+  timelineThumbWindow = view;
+  if (view.ahead.length || view.behind.length) schedulePump();
+}
+
+function nextDirectionalThumb(candidates){
+  while (candidates.length){
+    const {job} = candidates.at(-1);
+    if (thumbQueue.get(job.el) === job && !(job.priority > 0) && job.el.isConnected &&
+        (!job.valid || job.valid())) return job;
+    candidates.pop();
+  }
+}
+
+function nextTimelinePrefetch(){
+  const view = timelineThumbWindow;
+  if (!view || view.position !== scrollY || view.height !== innerHeight || view.direction !== thumbScrollDirection) return;
+  while (view.waiting.length){
+    const job = view.waiting.at(-1);
+    if (job.priority === undefined && thumbQueue.get(job.el) === job && job.el.isConnected) return;
+    view.waiting.pop();
+  }
+  return nextDirectionalThumb(view.ahead) || (!thumbScrollTimer && nextDirectionalThumb(view.behind));
+}
+
+function nextThumb(){
+  while (measuringThumbQueue.first){
+    const job = measuringThumbQueue.first;
+    if (job.el.isConnected) break;
+    unqueueThumb(job.el);
+  }
+  const visible = nextReadyThumb(visibleThumbQueue);
+  // Keep one slot open for tiles that enter the viewport during prefetch.
+  if (visible || thumbPrefetching) return visible;
+  if (state.page === "timeline") return nextTimelinePrefetch();
+  if (!measuringThumbQueue.first) return nextReadyThumb(bufferedThumbQueue);
+}
+
+function loadThumbnail(image, url, done){
+  const finish = ok => {
+    image.onload = image.onerror = null;
+    done(ok);
+  };
+  image.onload = () => finish(true);
+  image.onerror = () => finish(false);
+  image.src = url;
+}
+
+function paintThumb(job, image){
+  image.alt = "";
+  image.className = "thumb-image";
+  if (job.el.classList.contains("in")) job.el.querySelector(".thumb-image")?.remove();
+  job.el.prepend(image);
+  job.el.classList.add("in");
+  if (job.virtualized && job.url.includes("&v=")){
+    loadedThumbURLs.delete(job.url);
+    loadedThumbURLs.add(job.url);
+    if (loadedThumbURLs.size > 512) loadedThumbURLs.delete(loadedThumbURLs.values().next().value);
+  }
+  job.loaded?.(image);
+}
+
+function freshCachedThumb(response){
+  const policy = response.headers.get("Cache-Control") || "";
+  // Flask and the local HTTP server can both emit Date.
+  const served = (response.headers.get("Date") || "").match(/^.*? GMT/)?.[0];
+  const maxAge = Number(policy.match(/\bmax-age=(\d+)/i)?.[1]);
+  const age = Math.max(Date.now() - Date.parse(served), 1000 * Number(response.headers.get("Age")));
+  return response.status === 200 && /\bimmutable\b/i.test(policy) && !/\bno-(cache|store)\b/i.test(policy) &&
+    age < maxAge * 1000;
+}
+
+async function checkCachedThumb(job){
+  if (!job.virtualized || job.cacheRead || document.hidden || activeThumbs.size < THUMB_SLOTS ||
+      thumbCacheReads >= THUMB_SLOTS || !loadedThumbURLs.has(job.url)) return;
+  const {el, url, valid} = job;
+  const wanted = () => thumbQueue.get(el) === job && el.isConnected && (!valid || valid());
+  const cacheRead = new AbortController();
+  job.cacheRead = cacheRead;
+  thumbCacheReads++;
+  let objectURL;
+  try {
+    const response = await fetch(url, {cache:"only-if-cached", mode:"same-origin", redirect:"error",
+      signal:cacheRead.signal});
+    if (!freshCachedThumb(response)){
+      loadedThumbURLs.delete(url);
+      return;
+    }
+    const data = await response.blob();
+    if (!wanted()) return;
+    objectURL = URL.createObjectURL(data);
+    const image = new Image();
+    const ok = await new Promise(resolve => loadThumbnail(image, objectURL, resolve));
+    if (!ok) loadedThumbURLs.delete(url);
+    if (ok && wanted()){
+      job.cacheRead = null;
+      unqueueThumb(el);
+      paintThumb(job, image);
+    }
+  } catch {
+    if (!cacheRead.signal.aborted) loadedThumbURLs.delete(url);
+  } finally {
+    if (objectURL) URL.revokeObjectURL(objectURL);
+    job.cacheRead = null;
+    thumbCacheReads--;
+    schedulePump();
+  }
+}
+
+function finishThumb(load, ok){
+  const {job, image, prefetch} = load;
+  const {el, valid} = job;
+  if (activeThumbs.get(el) !== load) return;
+  activeThumbs.delete(el);
+  if (prefetch) thumbPrefetching = false;
+  schedulePump();
+  if (ok && el.isConnected && el.thumbJob === job && (!valid || valid())) paintThumb(job, image);
+}
+
+function finishScrollThumbCancels(){
+  thumbCancelTimer = 0;
+  for (const image of scrollCanceledImages.splice(0)){
+    if (thumbScrollTimer && !image.complete) thumbCanceledDuringScroll = true;
+    image.removeAttribute("src");
+  }
+  schedulePump();
+}
+
+function cancelThumb(el){
+  const load = activeThumbs.get(el);
+  if (!load) return false;
+  const {image, job} = load;
+  image.onload = image.onerror = null;
+  if (job.virtualized && !image.complete && thumbScrollTimer && state.page === "timeline"){
+    // Give browser-cache reads one frame to settle before delaying new requests.
+    scrollCanceledImages.push(image);
+    if (!thumbCancelTimer) thumbCancelTimer = setTimeout(finishScrollThumbCancels, 16);
+  } else image.removeAttribute("src");
+  finishThumb(load, false);
+  return true;
+}
+
+function pumpThumbs(){
+  // Flask can still be generating the canceled previews on the same volume.
+  if (document.hidden || (state.page === "timeline" && (thumbCancelTimer || thumbCanceledDuringScroll))) return;
+  while (activeThumbs.size < THUMB_SLOTS){
+    const job = nextThumb();
+    if (!job) return;
+    unqueueThumb(job.el);
+    const prefetch = !job.priority;
+    if (prefetch) thumbPrefetching = true;
+    const image = new Image();
+    const load = {job, image, prefetch};
+    activeThumbs.set(job.el, load);
+    loadThumbnail(image, job.url, ok => finishThumb(load, ok));
+  }
+}
+
+function queueDetailThumb(preview, image, url, loaded, upgrade = false){
+  pendingDetailThumb = {preview, image, url, loaded, upgrade};
+  pumpDetailThumb();
+}
+
+function pumpDetailThumb(){
+  if (document.hidden || activeDetailThumb || !pendingDetailThumb) return;
+  const job = pendingDetailThumb;
+  pendingDetailThumb = null;
+  const wanted = () => detailPreview === job.preview && job.preview.frame.isConnected && (!job.upgrade || full());
+  if (!wanted()) return;
+  activeDetailThumb = job;
+  loadThumbnail(job.image, job.url, ok => {
+    activeDetailThumb = null;
+    try {
+      if (wanted()) job.loaded(ok);
+    } finally { pumpDetailThumb(); }
+  });
+}
+
+document.addEventListener("visibilitychange", () => {
+  schedulePump();
+  pumpDetailThumb();
+});
+
+let stripItems = [], stripPhotoQuery;
 
 function rawBadge(it){
   const badge = document.createElement("span");
@@ -2322,12 +2913,15 @@ function rawBadge(it){
   return badge;
 }
 
-function renderStrip(items){
-  stripItems = items;
+function renderStrip(items, version, query){
+  stripItems = items.map(it => mergePhoto(it, version));
+  stripPhotoQuery = query;
+  prunePhotos();
   const box = $("strip");
-  thumbGen++;                      // whatever was loading before is no longer wanted
+  releaseThumbs(box);
   box.innerHTML = "";
-  items.forEach(it => {
+  const deck = stripItems;
+  deck.forEach(it => {
     const wrap = document.createElement("div");
     wrap.className = "cellwrap";
     const b = document.createElement("button");
@@ -2337,24 +2931,22 @@ function renderStrip(items){
     b.querySelector(".noimg").textContent = (it.ext || "").toUpperCase();
     b.querySelector(".cap").textContent = (it.taken || "").slice(0, 10);
     b.title = it.filename + "\n" + (it.taken || "") + (it.has_raw ? "\nRAW file available" : "");
-    b.onclick = () => openDetail(it, items);
+    b.onclick = () => openDetail(it, deck);
     b.appendChild(noteIcon(it));
     b.appendChild(rawBadge(it));
     wrap.appendChild(b);
     wrap.appendChild(ratingControl(it));
     box.appendChild(wrap);
-    queueThumb(b, it.id, 200);
+    queueThumb(b, it, 200);
   });
 }
 
 /* ---------- text list ---------- */
-let listItems = [];
+let listItems = [], listPhotoQuery;
 
 function act(action, id){
-  fetch("/api/" + action + "/" + id, {method: "POST"})
-    .then(r => r.json())
-    .then(r => { if (!r.ok) toast(r.error || "Did not work"); })
-    .catch(() => toast("Could not open the file"));
+  return postJSON("/api/" + action + "/" + id)
+    .catch(e => toast(requestMessage(e, "Could not open the file.")));
 }
 
 function rawFileInfo(it, buttonClass = "act"){
@@ -2394,7 +2986,7 @@ function sharpText(it){
 function expandRow(row, it){
   const next = row.nextElementSibling;
   if (next && next.classList.contains("lexp")){   // clicking again collapses it
-    next.remove();
+    removeThumbTree(next);
     row.classList.remove("open");
     return;
   }
@@ -2478,7 +3070,7 @@ function expandRow(row, it){
 
   row.classList.add("open");
   row.after(box);
-  queueThumb(pic, it.id, 260);
+  queueThumb(pic, it, 260);
 }
 
 let lastGroup = null;
@@ -2487,7 +3079,10 @@ let lastGroup = null;
    more useful to see where those photos live before paging through them one by
    one. */
 function renderFolders(data){
+  listItems = []; listPhotoQuery = undefined;
+  prunePhotos();
   const box = $("list");
+  releaseThumbs(box);
   box.innerHTML = "";
   $("sheetFoot").innerHTML = "";
   if (!data.items.length){
@@ -2528,16 +3123,22 @@ function sharpValue(it){
   return v === undefined ? null : v;
 }
 
-function renderList(data, append){
+function renderList(data, append, version, query){
   $("flHead").textContent = sharpSort() ? "sharp" : "mm";
   $("flHead").title = sharpSort() ? "The sharpness the list is sorted by" : "";
   const box = $("list");
-  if (!append){ box.innerHTML = ""; listItems = []; lastGroup = null; }
+  if (!append){
+    releaseThumbs(box);
+    box.innerHTML = ""; listItems = []; lastGroup = null;
+    listPhotoQuery = query;
+    prunePhotos();
+  }
   if (!data.items.length && !append){
     box.innerHTML = '<div class="empty">Nothing matches these conditions.<br>' +
       'Remove one of the filters above.</div>';
   }
-  data.items.forEach(it => {
+  data.items.forEach(record => {
+    const it = mergePhoto(record, version);
     listItems.push(it);
     const b = document.createElement("button");
     b.className = "lrow";
@@ -2588,19 +3189,24 @@ function renderList(data, append){
   }
 }
 
+function photoTakenText(photo){
+  if (!photo.taken) return "—";
+  return photo.taken + (photo.date_src === "file" ? " (from file date)" : "");
+}
+
 /* ---------- photo card ----------
    The card remembers the set it was opened from, so the arrows flip through
    what you were looking at: the sorted list if it was opened from a row, the
    ten random frames if from the preview strip. Flipping through the list from
    a thumbnail in the strip would jump somewhere else in the archive. */
 function openDetail(it, deck, timelineDay = null){
+  it = photos.get(it.id) || mergePhoto(it);
   state.timelineDay = timelineDay;
   state.deck = deck || listItems;
   state.shown = it;
   const d = $("detail");
-  d.classList.toggle("hide-capture-date", !!timelineDay && photoTimeline.view === "portfolio" && photoTimeline.hideDates);
   const rows = [
-    ["Taken", it.taken + (it.date_src === "file" ? " (from file date)" : "")],
+    ["Taken", photoTakenText(it)],
     ["Camera", it.camera || "—"],
     ["Lens", it.lens || "—"],
     ["Focal", it.focal ? it.focal + " mm" + (it.focal35 ? " · equiv " + it.focal35 + " mm" : "") : "—"],
@@ -2634,7 +3240,8 @@ function openDetail(it, deck, timelineDay = null){
       ? "mixed  ·  most often " + it.color_center + ", " + cshare
       : it.color_center + (cshare ? "  ·  " + cshare : "")]);
   }
-  d.innerHTML = '<div class="frame"><img alt="">' +
+  d.innerHTML = '<div class="frame preview-empty"><img alt="" hidden>' +
+    '<div class="preview-error" role="status" hidden>Preview unavailable</div>' +
     '<button class="nav prev" title="Previous photo (←)">‹</button>' +
     '<button class="nav next" title="Next photo (→)">›</button></div>' +
     '<div class="meta"><h3></h3><dl></dl>' +
@@ -2651,7 +3258,6 @@ function openDetail(it, deck, timelineDay = null){
         '<div class="card-note">Opening files works only on the computer running ' +
         'photostats, and only while network access is off.</div>') +
     '<button class="act" data-a="close">Close</button></div></div>';
-  d.querySelector("img").src = "/api/thumb/" + it.id + "?s=1400";
   d.querySelector("h3").textContent = it.filename;
   d.querySelector("h3").appendChild(rawBadge(it));
   d.querySelector(".path").textContent = it.path;
@@ -2661,7 +3267,6 @@ function openDetail(it, deck, timelineDay = null){
   rows.forEach(([k,v]) => {
     const dt = document.createElement("dt"); dt.textContent = k;
     const dd = document.createElement("dd");
-    if (k === "Taken"){ dt.className = "capture-date"; dd.className = "capture-date"; }
     const hex = k === "Colour" ? it.color_hex
               : k === "Centre" ? it.color_center_hex : null;
     if (hex){
@@ -2674,8 +3279,11 @@ function openDetail(it, deck, timelineDay = null){
   });
   d.querySelector(".ratebox").appendChild(ratingControl(it));
   d.querySelector(".tagbox").appendChild(tagControl(it));
-  d.querySelector(".notebox").appendChild(commentEditor(it));
-  d.querySelector("img").title = "Double-click for the whole window";
+  const notes = d.querySelector(".notebox");
+  notes.dataset.pid = it.id;
+  notes.appendChild(commentEditor(it));
+  syncPhotoEditor(notes, it, "comment");
+  d.querySelector("img").title = full() ? "Double-click to come back" : "Double-click for the whole window";
   d.querySelector(".nav.prev").onclick = () => step(-1);
   d.querySelector(".nav.next").onclick = () => step(1);
   d.querySelector(".nav.prev").disabled = !canStep(-1);
@@ -2699,15 +3307,10 @@ function openDetail(it, deck, timelineDay = null){
       else load();
       return;
     }
-    fetch("/api/" + a + "/" + it.id, {method:"POST"})
-      .then(r => r.json())
-      .then(r => { if (!r.ok) toast(r.error || "Did not work"); })
-      .catch(() => toast("Could not open the file"));
+    return act(a, it.id);
   });
   $("veil").classList.add("on");
-  // Stepping while the picture fills the window keeps it filling the window,
-  // and the 1400-pixel copy this card just asked for is not enough for that.
-  if (full()) sharpen(it);
+  loadDetailPreview(it);
 }
 const full = () => $("veil").classList.contains("full");
 
@@ -2743,51 +3346,77 @@ function step(by){
   if (next) return openDetail(next, deck);
   if (by > 0 && day?.expanded && moreToCome())
     return loadAllTimelineDay(day).then(() => {
-      if (deck[i + 1]) openTimelinePhoto(day, deck[i + 1].id, null, deck);
+      if (state.deck === deck && deckIndex() === i && deck[i + 1])
+        openTimelinePhoto(day, deck[i + 1].id, null, deck);
     });
   if (by > 0 && moreToCome())
-    loadPhotos(listItems.length).then(() => {
+    loadPhotos(listItems.length).then(loaded => {
+      if (!loaded || state.deck !== deck || deckIndex() !== i) return;
       const more = listItems[i + 1];
       if (more) openDetail(more, listItems);
     });
 }
 
-/* The card shows a 1400-pixel copy, which is right for a 640-pixel-wide slot and
-   soft once it fills the window. The bigger one is fetched on the way in and
-   swapped only when it has arrived, so the view never blinks white in between. */
+function loadDetailPreview(photo){
+  const frame = $("detail").querySelector(".frame");
+  const image = frame.querySelector("img"), error = frame.querySelector(".preview-error");
+  const preview = {photo, frame, image};
+  detailPreview = preview;
+  frame.classList.add("preview-empty");
+  image.hidden = error.hidden = true;
+  queueDetailThumb(preview, image, thumbnailURL(photo, 1400), ok => {
+    image.hidden = !ok;
+    error.hidden = ok;
+    frame.classList.toggle("preview-empty", !ok);
+    if (ok && full()) sharpen(photo);
+  });
+}
+
+/* Keep the base preview on screen while the fullscreen copy loads. */
 function toggleFull(it){
-  const img = $("detail").querySelector("img");
-  if (!img) return;
+  const preview = detailPreview;
+  if (!preview) return;
   const on = $("veil").classList.toggle("full");
-  img.title = on ? "Double-click to come back" : "Double-click for the whole window";
+  preview.image.title = on ? "Double-click to come back" : "Double-click for the whole window";
+  if (!on && pendingDetailThumb?.upgrade) pendingDetailThumb = null;
   if (on) sharpen(it);
 }
 
 function sharpen(it){
-  const img = $("detail").querySelector("img");
-  if (!img) return;
+  const preview = detailPreview;
+  if (preview?.photo !== it || preview.image.hidden) return;
   const want = Math.max(1400, Math.min(2800,
     Math.round(window.innerWidth * (window.devicePixelRatio || 1))));
   if (want <= 1400) return;
+  const url = thumbnailURL(it, want);
+  const requesting = job => job?.preview === preview && job.url === url;
+  if (preview.image.getAttribute("src") === url || requesting(activeDetailThumb) || requesting(pendingDetailThumb)) return;
   const big = new Image();
-  // The arrows can move on while this is still loading, and a sharp copy of the
-  // photo before last dropped into the frame would be a photograph nobody asked
-  // for — so what is on screen is checked again on the way in.
-  big.onload = () => { if (full() && state.shown === it) img.src = big.src; };
-  big.src = "/api/thumb/" + it.id + "?s=" + want;
+  queueDetailThumb(preview, big, url, ok => {
+    if (!ok) return;
+    big.alt = "";
+    big.title = preview.image.title;
+    preview.image.replaceWith(big);
+    preview.image = big;
+  }, true);
 }
 
 function closeDetail(){
+  ctl["timeline-detail"]?.abort();
+  detailPreview = pendingDetailThumb = null;
   state.timelineDay = null;
+  state.shown = state.deck = null;
   $("veil").classList.remove("on", "full");
   $("detail").innerHTML = "";
+  $("detail").ondblclick = null;
+  prunePhotos();
 }
 $("veil").onclick = e => { if (e.target === $("veil")) closeDetail(); };
 /* Escape backs out one step at a time: out of the whole-window view first, and
    only then out of the photo — closing both at once loses your place. */
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape") return;
-  if (full()) $("veil").classList.remove("full"); else closeDetail();
+  if (full()) toggleFull(state.shown); else closeDetail();
 });
 /* Arrows flip through the selection while a photo is open — the whole-window
    view included, where the buttons are the only thing on screen that is not the
@@ -2808,8 +3437,8 @@ function toast(msg){
 
 /* ---------- loading ---------- */
 function loadFolders(){
-  ask("folders", "/api/folders?" + params())
-    .then(renderFolders).catch(quiet);
+  return loadPanel("selection", "/api/folders?" + params(),
+    "list", "Could not load the folder list.", renderFolders);
 }
 
 /* The tree is its own archive-wide snapshot. Filtering or polling scan status
@@ -2942,18 +3571,22 @@ function savedTimelineOrder(){
   try { return localStorage.getItem("timelineOrder") === "asc" ? "asc" : "desc"; }
   catch (e){ return "desc"; }
 }
-const photoTimeline = {days:[], next:null, started:false, loading:false, ended:false, error:false,
+// The vertical padding of .timeline-day, included in the scene offsets.
+const TIMELINE_DAY_PADDING = 16;
+const photoTimeline = {days:[], dayIndices:new Map(), next:null, started:false, loading:false, ended:false, error:false,
   seed:timelineSeed(), order:savedTimelineOrder(), epoch:0, offsets:[0], mounted:new Map(),
   view:"timeline", ratingMode:"good", includeUnrated:true, limitDaily:false, tags:[],
-  hideDayBorders:false, hideDates:false,
+  showDayBorders:false, showDates:false, showBigPics:false, portfolioDirty:Infinity, layoutFrame:0, resizeTimer:0,
+  sourceRatios:new Map(), pendingRatios:new Map(),
   extraType:"", extraValue:"", extraLabel:"",
   scrollY:0, frame:0, dirty:new Set(), updating:new Map()};
 $("timelineOrder").value = photoTimeline.order;
 $("timelineRating").value = photoTimeline.ratingMode;
 $("timelineUnrated").checked = photoTimeline.includeUnrated;
 $("timelineLimit").checked = photoTimeline.limitDaily;
-$("portfolioHideBorders").checked = photoTimeline.hideDayBorders;
-$("portfolioHideDates").checked = photoTimeline.hideDates;
+$("portfolioShowBorders").checked = photoTimeline.showDayBorders;
+$("portfolioShowDates").checked = photoTimeline.showDates;
+$("portfolioShowBigPics").checked = photoTimeline.showBigPics;
 $("timelineFilter").value = photoTimeline.extraType;
 const timelineOptions = {epoch:0, items:[], next:null, loading:false};
 
@@ -3144,36 +3777,64 @@ $("timelineBulkForm").onsubmit = async event => {
   event.preventDefault();
   const b = timelineBulk;
   if ($("timelineBulkOK").disabled) return;
+  for (const [photo, fields] of photoSaves){
+    if (fields.has("tags") && photoDay(photo) === b.day){
+      $("timelineBulkStatus").textContent = "Tags are still being saved for this day. Try again shortly.";
+      return;
+    }
+  }
   b.busy = true; drawTimelineBulk();
   $("timelineBulkRetry").hidden = true;
   const removing = b.mode === "remove";
   $("timelineBulkStatus").textContent = removing ? "Removing tags…" : "Adding tags…";
   const body = new URLSearchParams({revision:b.preview.revision});
   b.selected.forEach(tag => body.append(removing ? "remove_tag" : "add_tag", tag));
+  const cached = Array.from(photos.values()).filter(photo => photoDay(photo) === b.day).map(photo => photo.id);
+  body.set("cached_photos", cached.join(","));
+  // A very large cached day would exceed Flask's default form memory limit.
+  if (body.toString().length > 500_000) body.set("cached_photos", "*");
+  const task = postJSON("/api/timeline/day/tags?" + b.query, body).then(data => {
+    bulkTagVersion++;
+    for (const {id, tags} of data.updated_tags || []){
+      const photo = photos.get(id);
+      if (photo) commitPhotoChanges(photo, "tags", {tags});
+    }
+    if (data.changed) updatePhotoCounts(null);
+    return data;
+  });
+  bulkTagSave = {day:b.day, task};
+  const syncTags = () => document.querySelectorAll(".tagctl[data-pid]").forEach(el => {
+    const photo = photos.get(Number(el.dataset.pid));
+    if (photo && photoDay(photo) === b.day) syncPhotoEditor(el, photo, "tags");
+  });
+  syncTags();
   let applied = false;
   try {
-    const response = await fetch("/api/timeline/day/tags?" + b.query, {method:"POST", body});
-    const data = await response.json();
-    if (!response.ok || !data.ok){
+    const data = await task;
+    applied = true;
+    state.statsLoaded = false;
+    toast((removing ? "Removed tags from " : "Added tags to ") + nf(data.changed) + " photos.");
+  } catch (error){
+    const data = error instanceof HttpError ? error.data : null;
+    if (data?.ok === false && error.status < 500){
       if (data.revision !== undefined){
         b.preview = data; b.selected = data.tags;
         if (removing) b.available = data.available;
       }
       else b.preview = null;
       $("timelineBulkStatus").textContent = data.error || "Could not change tags. Try again.";
-      $("timelineBulkRetry").hidden = !!b.preview;
     } else {
-      applied = true;
-      state.statsLoaded = false;
-      toast((removing ? "Removed tags from " : "Added tags to ") + nf(data.changed) + " photos.");
+      b.preview = null;
+      const message = removing
+        ? "Could not confirm the result. Check the selection before retrying."
+        : "Could not confirm the result. Check the selection before retrying; duplicate tags are ignored.";
+      $("timelineBulkStatus").textContent = requestMessage(error, message);
     }
-  } catch (error){
-    b.preview = null;
-    $("timelineBulkStatus").textContent = removing
-      ? "Could not confirm the result. Check the selection before retrying."
-      : "Could not confirm the result. Check the selection before retrying; duplicate tags are ignored.";
-    $("timelineBulkRetry").hidden = false;
-  } finally { b.busy = false; drawTimelineBulk(); }
+    $("timelineBulkRetry").hidden = !!b.preview;
+  } finally {
+    bulkTagSave = null; syncTags();
+    b.busy = false; drawTimelineBulk();
+  }
   if (applied){
     closeTimelineBulk();
     photoTimeline.dirty.add(b.day);
@@ -3305,54 +3966,96 @@ const timelinePhotoCount = day => day.expanded ? day.total : day.items.length;
 
 function timelinePhotoGroup(it){
   const rating = effRating(it);
-  if (photoTimeline.view === "portfolio") return rating === "great" ? 0 : rating === "5" ? 1 : 2;
   return rating === "great" ? 0 : rating === "bad" ? 2 : 1;
 }
 
 function timelinePhotoOrder(a, b){
-  const group = timelinePhotoGroup(a) - timelinePhotoGroup(b);
-  if (group) return group;
+  if (photoTimeline.view === "timeline"){
+    const group = timelinePhotoGroup(a) - timelinePhotoGroup(b);
+    if (group) return group;
+  }
   // Capture times are stored as sortable YYYY-MM-DD HH:MM:SS strings; parsing
   // them as browser dates would introduce local timezone differences.
   const left = a.taken || "\uffff", right = b.taken || "\uffff";
   return (left < right ? -1 : left > right ? 1 : 0) || a.id - b.id;
 }
 
-function prepareTimelineDay(data, expanded = !photoTimeline.limitDaily){
-  const byId = new Map(data.items.map(it => [it.id, it]));
-  const candidates = data.highlight_ids ? data.highlight_ids.map(id => byId.get(id)).filter(Boolean) : data.items.slice();
-  const items = data.items.slice().sort(timelinePhotoOrder);
-  const allItems = items.map(it => ({...it}));
+function prepareTimelineDay(data, expanded = !photoTimeline.limitDaily, version){
+  const records = data.items.map(it => mergePhoto(it, version));
+  const byId = new Map(records.map(it => [it.id, it]));
+  const candidates = data.highlight_ids ? data.highlight_ids.map(id => byId.get(id)).filter(Boolean) : records;
+  const items = records.slice().sort(timelinePhotoOrder);
+  const allItems = items.slice();
   return {...data, candidates, items, expanded, details:null, allItems, allById:new Map(allItems.map(it => [it.id, it])),
     serial:0, allNext:allItems.length >= data.total ? null : 0, allLoading:false, allError:false, allTask:null};
 }
 
-function portfolioFeatured(it){ return ["great", "5"].includes(effRating(it)); }
+function portfolioFeatured(it){ return photoTimeline.showBigPics && ["great", "5"].includes(effRating(it)); }
 
 const portfolioTileSizes = {
   ordinary:{width:1, height:1}, portrait:{width:3, height:4}, landscape:{width:4, height:3},
   wide:{width:4, height:2}, square:{width:4, height:4}
 };
 
-function portfolioTileSize(it){
+function portfolioTileSize(it, ratio){
   if (!portfolioFeatured(it)) return portfolioTileSizes.ordinary;
   if (it.sharp_center_l === "very sharp" && ["soft", "very soft"].includes(it.sharp_edge_l))
     return portfolioTileSizes.square;
-  const ratio = photoTimeline.sourceRatios?.get(it.id) ?? (it.width > 0 && it.height > 0 ? it.width / it.height : 1);
+  ratio ??= photoTimeline.sourceRatios.get(it.id) ?? (it.width > 0 && it.height > 0 ? it.width / it.height : 1);
   // Allow for rounding when the thumbnail is resized.
   if (ratio >= 16 / 9 * .995) return portfolioTileSizes.wide;
   return ratio < 1 ? portfolioTileSizes.portrait : portfolioTileSizes.landscape;
 }
 
-function portfolioThumbnailLoaded(it, image){
+function portfolioThumbnailLoaded(it, image, day){
   if (!portfolioFeatured(it) || !image.naturalWidth || !image.naturalHeight) return;
   // EXIF dimensions may describe the unrotated sensor image. The thumbnail has
   // already been transposed, and also supplies proportions for missing EXIF.
-  const t = photoTimeline, previous = portfolioTileSize(it);
-  if (!t.sourceRatios) t.sourceRatios = new Map();
-  t.sourceRatios.set(it.id, image.naturalWidth / image.naturalHeight);
-  if (portfolioTileSize(it) === previous) return;
-  if (!t.layoutFrame) t.layoutFrame = requestAnimationFrame(() => { t.layoutFrame = 0; layoutPhotoTimeline(); });
+  const t = photoTimeline, ratio = image.naturalWidth / image.naturalHeight;
+  if (day && (state.page !== "timeline" || t.view !== "portfolio" || t.days[t.dayIndices.get(day.day)] !== day)) return;
+  if (!day || portfolioTileSize(it, ratio) === portfolioTileSize(it)){
+    t.pendingRatios.delete(it.id);
+    t.sourceRatios.set(it.id, ratio);
+    return;
+  }
+  // Keep the new ratio out of ordinary layouts while the viewport is moving.
+  t.pendingRatios.set(it.id, {photo:it, ratio, day, version:it.thumb_version});
+  if (!thumbScrollTimer) requestPortfolioLayout();
+}
+
+function applyPortfolioThumbnailRatios(){
+  const t = photoTimeline;
+  let first = Infinity;
+  for (const {photo, ratio, day, version} of t.pendingRatios.values()){
+    const index = t.dayIndices.get(day.day);
+    if (t.days[index] !== day || day.allById.get(photo.id) !== photo || photo.thumb_version !== version) continue;
+    if (portfolioTileSize(photo, ratio) !== portfolioTileSize(photo) && t.portfolioStream?.photos.has(photo.id))
+      first = Math.min(first, index);
+    t.sourceRatios.set(photo.id, ratio);
+  }
+  t.pendingRatios.clear();
+  if (first < Infinity) invalidatePortfolioDay(first);
+}
+
+function schedulePortfolioLayout(index){
+  const t = photoTimeline;
+  if (t.view !== "portfolio" || index === undefined) return;
+  invalidatePortfolioDay(index);
+  requestPortfolioLayout();
+}
+
+function requestPortfolioLayout(){
+  const t = photoTimeline;
+  if (t.layoutFrame) return;
+  t.layoutFrame = requestAnimationFrame(() => {
+    t.layoutFrame = 0;
+    if (state.page !== "timeline" || t.view !== "portfolio") return;
+    const ordinaryLayout = t.portfolioDirty !== Infinity;
+    if (!thumbScrollTimer && t.pendingRatios.size) applyPortfolioThumbnailRatios();
+    if (t.portfolioDirty === Infinity) return;
+    const anchor = ordinaryLayout ? null : portfolioThumbnailAnchor();
+    layoutPhotoTimeline(ordinaryLayout || !!anchor, anchor);
+  });
 }
 
 const portfolioEpsilon = .001;
@@ -3408,20 +4111,80 @@ function portfolioDayIsConnected(boxes, columns, allowCorners = false){
   return !unseen.size;
 }
 
-function placePortfolioDay(group, start, prior, bounds, allowBridge = false, allowCorners = false){
-  const [first, second] = group.sizes;
-  const placed = [{left:start.left, top:start.top, ...first}];
-  if (group.date && second){
-    const {left, top} = placed[0];
-    placed.push({left:start.below ? left : left + first.width,
-      top:start.below ? top + first.height : top, ...second});
+function portfolioFeaturedRow(sizes, index, position, previous, anchors, blocking, [left, right], corners){
+  const size = sizes[index], ordinary = portfolioTileSizes.ordinary, {top} = position;
+  const ordinaryStart = previous?.top === top ? previous.left + previous.width : left;
+  const row = portfolioFreeIntervals(blocking, top, 1, left, right).intervals;
+  const openings = portfolioFreeIntervals(blocking, top, size.height, left, right).intervals;
+  const joins = (tile, origin, count) =>
+    Number.isFinite(portfolioConnectedLeft(anchors, top, tile, origin, origin, count, corners));
+  let best = null;
+  for (const [from, to] of openings){
+    const rowEnd = row.find(([start, end]) => from >= start && from < end)[1];
+    for (let x = from; x <= Math.min(position.left, to - size.width); x++){
+      // Reserve adjoining footprints for the large tiles and one strip for the
+      // intervening and following small photos. All of them start on this row.
+      let large = 0, small = 0;
+      for (let end = index; end < sizes.length; end++){
+        const next = sizes[end];
+        if (next === size) large++;
+        else if (next === ordinary) small++;
+        else break;
+        const blockEnd = x + large * size.width;
+        if (blockEnd > to || blockEnd + small > rowEnd) break;
+        if (small && blockEnd < ordinaryStart) continue;
+        const width = blockEnd + small - x;
+        if (best && (width < best.width || (width === best.width && large <= best.large))) continue;
+        if (previous && !joins(size, x, large) && (!small || !joins(ordinary, blockEnd, small))) continue;
+        best = {left:x, blockEnd, width, large, end:end + 1};
+      }
+    }
   }
+  if (!best || (best.left === position.left && best.end === index + 1)) return null;
+  let largeLeft = best.left, smallLeft = best.blockEnd;
+  return sizes.slice(index, best.end).map(tile => {
+    const left = tile === ordinary ? smallLeft++ : largeLeft;
+    if (tile !== ordinary) largeLeft += tile.width;
+    return {left, top, ...tile};
+  });
+}
+
+function portfolioShiftPastOrdinary(placed, seedIndex, row, blocking){
+  const first = row[0];
+  let from = placed.length, left = first.left;
+  // The date and first photo set the day's start. Only rotate the ordinary
+  // strip immediately before the large block on this row.
+  while (from > seedIndex + 1){
+    const box = placed[from - 1];
+    if (box.width !== 1 || box.height !== 1 || box.top !== first.top || box.left !== left - 1) break;
+    from--; left--;
+  }
+  if (left === first.left) return false;
+  // Rotating leaves the top row covered over the same interval. Check the
+  // newly occupied cells in every row under it before moving anything.
+  const {intervals} = portfolioFreeIntervals(blocking, first.top + 1, first.height - 1, left, first.left);
+  const free = intervals.at(-1);
+  if (free?.[1] !== first.left) return false;
+  const shift = first.left - free[0];
+  const blockWidth = row.reduce((width, box) => width + (box.width > 1 ? box.width : 0), 0);
+  for (let i = placed.length - shift; i < placed.length; i++) placed[i].left += blockWidth;
+  for (const box of row) if (box.width > 1) box.left -= shift;
+  return true;
+}
+
+function placePortfolioDay(group, start, prior, bounds, allowBridge = false, allowCorners = false, alignFeatured = false){
+  const [first] = group.sizes;
+  const placed = group.date ? [{left:start.left, top:start.top, ...first}] : [];
+  const seed = {left:group.date && !start.below ? start.left + first.width : start.left,
+    top:group.date && start.below ? start.top + first.height : start.top, count:1};
+  const seedIndex = placed.length;
   let anchors = placed.slice(), obstacles = prior;
-  let bottom = Math.max(...placed.map(box => box.top + box.height));
-  let runEnd = placed.length, needsBridge = false;
+  let bottom = group.date ? start.top + first.height : start.top;
+  let previous = placed.at(-1);
+  let runEnd = placed.length, needsBridge = false, repackedBlocks = 0;
   for (let i = placed.length; i < group.sizes.length;){
-    const size = group.sizes[i], previous = placed.at(-1);
-    if (i === runEnd){
+    const size = group.sizes[i];
+    if (i >= runEnd){
       runEnd = i + 1;
       if (size === portfolioTileSizes.ordinary){
         while (group.sizes[runEnd] === size) runEnd++;
@@ -3429,11 +4192,12 @@ function placePortfolioDay(group, start, prior, bounds, allowBridge = false, all
     }
     const [left, right] = bounds;
     if (size.width > right - left) return null;
-    anchors = anchors.filter(box => box.top + box.height >= previous.top);
-    obstacles = obstacles.filter(box => box.top + box.height > previous.top);
+    const floor = previous?.top ?? start.top;
+    anchors = anchors.filter(box => box.top + box.height >= floor);
+    obstacles = obstacles.filter(box => box.top + box.height > floor);
     const blocking = obstacles.concat(anchors);
-    let position;
-    for (let top = previous.top; top <= bottom;){
+    let position = i === seedIndex ? seed : null;
+    for (let top = floor; !position && top <= bottom;){
       const firstOnRow = top === previous.top ? previous.left + previous.width : left;
       const free = portfolioFreeIntervals(blocking, top, size.height, firstOnRow, right);
       for (const [from, to] of free.intervals){
@@ -3456,16 +4220,37 @@ function placePortfolioDay(group, start, prior, bounds, allowBridge = false, all
       top = next;
     }
     if (!position) return null;
+    if (alignFeatured && size.width > 1 && size.width < right - left){
+      const firstBox = placed[0];
+      const firstColumn = firstBox?.top === position.top ? firstBox.left + firstBox.width : left;
+      const row = portfolioFeaturedRow(group.sizes, i, position, previous, anchors, blocking,
+        [firstBox ? Math.max(left, firstColumn) : position.left, right], allowCorners) ??
+        [{left:position.left, top:position.top, ...size}];
+      if (i !== seedIndex || !group.date ||
+          Number.isFinite(portfolioConnectedLeft(anchors, seed.top, size, row[0].left, row[0].left))){
+        if (portfolioShiftPastOrdinary(placed, seedIndex, row, blocking)) repackedBlocks++;
+        // Keep boxes indexed by capture order and advance by visual position.
+        if (position.top > floor) previous = null;
+        for (const box of row){
+          if (!previous || box.left + box.width > previous.left + previous.width) previous = box;
+          placed.push(box); anchors.push(box);
+        }
+        i += row.length;
+        bottom = Math.max(bottom, position.top + size.height);
+        continue;
+      }
+    }
     for (let j = 0; j < position.count; j++){
       const box = {left:position.left + j * size.width, top:position.top, ...size};
       placed.push(box); anchors.push(box);
     }
+    previous = placed.at(-1);
     i += position.count;
     bottom = Math.max(bottom, position.top + size.height);
   }
   if (needsBridge && !portfolioDayIsConnected(placed, bounds[1], allowCorners))
-    return placePortfolioDay(group, start, prior, bounds, false, allowCorners);
-  return {boxes:placed, bottom};
+    return placePortfolioDay(group, start, prior, bounds, false, allowCorners, alignFeatured);
+  return {boxes:placed, bottom, repackedBlocks};
 }
 
 // Each obstacle rules out a range of integer origins for each part of the seed.
@@ -3494,7 +4279,8 @@ function portfolioSeedOpenings(parts, active, top, left, last){
   return {intervals, clearsAt};
 }
 
-function portfolioDayOptions(group, prior, after, bottom, columns, compact, exactFit, {corners = false, pairs = false} = {}){
+function portfolioDayOptions(group, prior, after, bottom, columns, compact, exactFit,
+    {corners = false, pairs = false, alignFeatured = false} = {}){
   const [first, second] = group.sizes, paired = group.date && second;
   const inlineWidth = paired ? first.width + second.width : first.width;
   const inline = {width:inlineWidth, height:paired ? Math.max(first.height, second.height) : first.height, below:false};
@@ -3505,6 +4291,13 @@ function portfolioDayOptions(group, prior, after, bottom, columns, compact, exac
   const widest = group.sizes.reduce((max, box) => Math.max(max, box.width), 0);
   const target = Math.ceil(Math.sqrt(area * 1.35));
   const options = [];
+  const canAlign = alignFeatured && group.sizes.some(size => size.width > 1 && size.width < columns);
+  const differs = (a, b) => a.boxes.some((box, i) => box.left !== b.boxes[i].left || box.top !== b.boxes[i].top);
+  const tryAligned = (start, obstacles, bridge, regular) => {
+    if (!canAlign) return;
+    const aligned = placePortfolioDay(group, start, obstacles, [0, columns], bridge, corners, true);
+    if (aligned && (!regular || differs(aligned, regular))) options.push(aligned);
+  };
   const openingLimit = compact ? (pairs ? 3 : 2) : 1;
   const floor = after?.top || 0;
   const byTop = prior.slice().sort((a, b) => a.top - b.top);
@@ -3525,8 +4318,8 @@ function portfolioDayOptions(group, prior, after, bottom, columns, compact, exac
         if (small) options.push(small);
       }
       const fit = placePortfolioDay(group, start, prior, [0, columns], exactFit, corners);
-      if (fit && (!small || fit.boxes.some((b, i) => b.left !== small.boxes[i].left || b.top !== small.boxes[i].top)))
-        options.push(fit);
+      if (fit && (!small || differs(fit, small))) options.push(fit);
+      tryAligned(start, prior, exactFit, fit);
     };
     let top = floor, found = 0, nextBox = 0, active = [];
     // Sweep past occupied rows while keeping only boxes that can block this seed.
@@ -3558,15 +4351,22 @@ function portfolioDayOptions(group, prior, after, bottom, columns, compact, exac
       top = nextTop;
     }
   }
-  if (!options.length){
-    // Below the previous days, the next tile can always touch the day from below.
-    const seed = starts[0];
-    options.push(placePortfolioDay(group, {left:0, top:bottom, below:seed.below}, [], [0, columns], false, corners));
+  // Sharing the previous day's row can strand empty cells before a large photo.
+  // Try a fresh row if even a full-width layout could match the current height.
+  const mixedTiles = area > group.sizes.length &&
+    group.sizes.includes(portfolioTileSizes.ordinary, Number(group.date));
+  const separateMinimum = bottom + Math.ceil(area / columns);
+  if (!options.length || (mixedTiles && !options.some(option =>
+    option.boxes[0].top === bottom || option.bottom < separateMinimum))){
+    const start = {left:0, top:bottom, below:starts[0].below};
+    const fit = placePortfolioDay(group, start, [], [0, columns], false, corners);
+    options.push(fit);
+    tryAligned(start, [], false, fit);
   }
   return options;
 }
 
-function portfolioRightAlignedTail(option, prior, columns, {date, corners}){
+function portfolioRightAlignedTail(option, prior, columns, corners){
   const boxes = option.boxes, top = boxes.at(-1).top;
   if (top === boxes[0].top) return null;
   let start = boxes.length;
@@ -3585,14 +4385,26 @@ function portfolioRightAlignedTail(option, prior, columns, {date, corners}){
   for (let left = interval[1] - tail.length; left > first.left; left--){
     if (!Number.isFinite(portfolioConnectedLeft(head, top, first, left, left, count, corners))) continue;
     const shifted = head.concat(tail.map((box, i) => ({...box, left:left + i})));
-    // In markerless layouts the original tail may be the only link between two strips.
-    if (date || portfolioDayIsConnected(shifted, columns, corners)) return {boxes:shifted, bottom:option.bottom};
+    if (portfolioDayIsConnected(shifted, columns, corners)) return {...option, boxes:shifted};
   }
   return null;
 }
 
 function portfolioOccupiedRowSum(boxes){
   return boxes.reduce((sum, box) => sum + box.width * box.height * (box.top + (box.height - 1) / 2), 0);
+}
+
+function portfolioAdjacentFeatured(option){
+  if (option.adjacent !== undefined) return option.adjacent;
+  const seen = new Set();
+  let adjacent = 0;
+  for (const {left, top, width, height} of option.boxes){
+    if (width === 1) continue;
+    const row = `${top}/${width}/${height}/`;
+    adjacent += Number(seen.has(row + (left - width))) + Number(seen.has(row + (left + width)));
+    seen.add(row + left);
+  }
+  return option.adjacent = adjacent;
 }
 
 // Count side-connected empty cells up to (but excluding) end. At a fixed day
@@ -3656,14 +4468,18 @@ function choosePortfolioPlacement(options, prior, bottom, columns, next, prefix,
     }
   }
   if (!pairs && finalists.every(candidate => candidate.option === finalists[0].option)) return finalists[0].option;
-  let best = null, bestGap = Infinity, bestRowSum = Infinity;
+  let best = null, bestGap = Infinity, bestAdjacent = 0, bestRowSum = Infinity, bestRepackedBlocks = 0;
   for (const candidate of finalists){
-    const {option, boxes} = candidate;
+    const {option, neighbor, boxes} = candidate;
     const gap = portfolioGapFrontier(boxes, columns, prefix, bestHeight - 1).largest;
     if (gap > bestGap) continue;
+    const adjacent = portfolioAdjacentFeatured(option) + (neighbor ? portfolioAdjacentFeatured(neighbor) : 0);
     const sum = portfolioOccupiedRowSum(boxes);
-    if (!best || gap < bestGap || option.bottom < best.option.bottom || (option.bottom === best.option.bottom && sum < bestRowSum)){
-      best = candidate; bestGap = gap; bestRowSum = sum;
+    const repackedBlocks = (option.repackedBlocks ?? 0) + (neighbor?.repackedBlocks ?? 0);
+    if (!best || (gap - bestGap || bestAdjacent - adjacent || option.bottom - best.option.bottom ||
+        sum - bestRowSum || bestRepackedBlocks - repackedBlocks) < 0){
+      best = candidate; bestGap = gap; bestAdjacent = adjacent; bestRowSum = sum;
+      bestRepackedBlocks = repackedBlocks;
     }
   }
   return pairs ? {...best.option, next:best.neighbor} : best.option;
@@ -3678,20 +4494,26 @@ function timelineGrid(width){
   return {narrow, rail, cols, tile};
 }
 
-function packPortfolioDays(groups, columns, exactFit, {corners = false, pairs = false} = {}){
-  const cells = [];
-  let bottom = 0, after = null, prior = [], preview;
-  let prefix = {top:0, edge:Array(columns).fill(null), largest:0};
-  for (let i = 0; i < groups.length; i++){
+function packPortfolioDays(groups, columns, exactFit, {corners = false, pairs = false, alignFeatured = false} = {},
+    layout = {cells:[], checkpoints:[]}, from = 0){
+  const {cells, checkpoints} = layout;
+  const saved = checkpoints[from - 1];
+  let {bottom, after, prior, preview, prefix, area, cornerDays, adjacent, narrowestFeatured, repackedBlocks} = saved || {
+    bottom:0, after:null, prior:[], prefix:{top:0, edge:Array(columns).fill(null), largest:0},
+    area:0, cornerDays:0, adjacent:0, narrowestFeatured:Infinity, repackedBlocks:0
+  };
+  cells.length = saved?.end || 0;
+  checkpoints.length = from;
+  for (let i = from; i < groups.length; i++){
     const group = groups[i], next = groups[i + 1], compact = group.sizes.length <= 48;
     const lookAhead = compact && next && next.sizes.length <= 48;
-    const search = {corners, pairs:pairs && !!lookAhead};
+    const search = {corners, pairs:pairs && !!lookAhead, alignFeatured};
     const options = portfolioDayOptions(group, prior, after, bottom, columns, compact, exactFit, search);
     // Keep the preceding day's preview available when choosing this day's placement.
     if (preview) options.push(preview);
     if (lookAhead){
       for (const option of options.slice()){
-        const aligned = portfolioRightAlignedTail(option, prior, columns, {date:group.date, corners});
+        const aligned = portfolioRightAlignedTail(option, prior, columns, corners);
         if (aligned) options.push(aligned);
       }
     }
@@ -3702,86 +4524,126 @@ function packPortfolioDays(groups, columns, exactFit, {corners = false, pairs = 
     }
     const best = choosePortfolioPlacement(options, prior, bottom, columns, lookAhead ? next : null, prefix, exactFit, search);
     preview = best.next;
-    for (const box of best.boxes) cells.push(box);
+    for (const box of best.boxes){
+      cells.push(box);
+      area += box.width * box.height;
+      if (box.width > 1) narrowestFeatured = Math.min(narrowestFeatured, box.width);
+    }
+    adjacent += portfolioAdjacentFeatured(best);
+    repackedBlocks += best.repackedBlocks;
+    if (corners && !portfolioDayIsConnected(best.boxes, columns)) cornerDays++;
     bottom = Math.max(bottom, best.bottom);
     after = best.boxes[0];
     prefix = portfolioGapFrontier(prior, columns, prefix, after.top);
     prior = prior.concat(best.boxes).filter(box => box.top + box.height > after.top);
+    checkpoints.push({bottom, after, prior, preview, prefix, area, cornerDays, adjacent,
+      narrowestFeatured, repackedBlocks, end:cells.length});
   }
-  // Subtract the occupied part of every tile above the last row.
-  const innerRows = Math.max(0, bottom - 1);
-  const gaps = cells.reduce((empty, b) => empty - b.width * Math.min(b.height, Math.max(0, innerRows - b.top)),
-    innerRows * columns);
-  return {cells, bottom, gaps};
+  const lastRow = prior.reduce((sum, box) => sum + (box.top + box.height === bottom ? box.width : 0), 0);
+  // The density score excludes the last row. Its tiles still touch the frontier.
+  const gaps = Math.max(0, bottom - 1) * columns - (area - lastRow);
+  return Object.assign(layout, {bottom, gaps, cornerDays, adjacent, narrowestFeatured, repackedBlocks,
+    largestGap:null, from:groups.length});
 }
 
 function comparePortfolioLayouts(a, b, columns){
   if (a.bottom !== b.bottom) return a.bottom - b.bottom;
   if (a.gaps !== b.gaps) return a.gaps - b.gaps;
-  if (!a.gaps) return 0;
-  const prefix = {top:0, edge:Array(columns).fill(null), largest:0};
-  const largest = layout => portfolioGapFrontier(layout.cells, columns, prefix, layout.bottom - 1).largest;
-  return largest(a) - largest(b);
+  const largest = layout => {
+    const {prior, prefix} = layout.checkpoints.at(-1);
+    return layout.largestGap ??= portfolioGapFrontier(prior, columns, prefix, layout.bottom - 1).largest;
+  };
+  return (a.gaps ? largest(a) - largest(b) : 0) || b.adjacent - a.adjacent || b.repackedBlocks - a.repackedBlocks;
 }
 
-function portfolioCornerDays(layout, groups, columns){
-  let start = 0, count = 0;
-  for (const group of groups){
-    const end = start + group.sizes.length;
-    if (!portfolioDayIsConnected(layout.cells.slice(start, end), columns)) count++;
-    start = end;
+function portfolioPacking(groups, columns, hideDates = false, variants = new Map(), from = 0){
+  for (const layout of variants.values()) layout.from = Math.min(layout.from, from);
+  const pack = (exactFit, corners = false, pairs = false) => {
+    const key = `${exactFit}/${corners}/${pairs}`;
+    let layout = variants.get(key);
+    if (!layout || layout.from < groups.length || layout.checkpoints.length !== groups.length){
+      layout = packPortfolioDays(groups, columns, exactFit, {corners, pairs, alignFeatured:exactFit && !corners}, layout, layout?.from);
+      variants.set(key, layout);
+    }
+    return layout;
+  };
+  const original = pack(false);
+  let best = original;
+  if (original.gaps || original.narrowestFeatured < columns){
+    const exact = pack(true);
+    if (comparePortfolioLayouts(exact, best, columns) < 0) best = exact;
   }
-  return count;
-}
-
-function portfolioPacking(groups, columns, hideDates = false){
-  const original = packPortfolioDays(groups, columns, false);
-  if (!original.gaps) return original;
-  const exact = packPortfolioDays(groups, columns, true);
-  let best = comparePortfolioLayouts(exact, original, columns) < 0 ? exact : original;
   if (!hideDates || !best.gaps) return best;
   let usedCorners = false;
   for (const [exactFit, pairs] of [[false, false], [true, false], [true, true]]){
-    const candidate = packPortfolioDays(groups, columns, exactFit, {corners:true, pairs});
+    const candidate = pack(exactFit, true, pairs);
     const comparison = comparePortfolioLayouts(candidate, best, columns);
     if (comparison < 0 || (comparison === 0 && usedCorners &&
-        portfolioCornerDays(candidate, groups, columns) < portfolioCornerDays(best, groups, columns))){
+        candidate.cornerDays < best.cornerDays)){
       best = candidate;
       usedCorners = true;
     }
-    if (!best.gaps && !portfolioCornerDays(best, groups, columns)) break;
+    if (!best.gaps && !best.cornerDays) break;
   }
   return best;
 }
 
-function portfolioMosaic(items, width, hideDates = false){
+function portfolioGrid(width){
   width = Math.max(1, width);
   const gap = Math.min(6, width / 8);
   // Portfolio gains 24 px from the outer padding and 7 px from the stage margin and border.
   const {tile} = timelineGrid(width - 31);
   const columns = Math.max(4, Math.round((width + gap) / (tile + gap)));
   const pitch = (width + gap) / columns, base = pitch - gap;
-  const rows = [], groups = [];
+  return {width, columns, pitch, base, gap};
+}
+
+// A band indexes the tiles that occupy its eight cell rows, including tiles
+// that cross a band boundary. Fillers also inspect the adjacent bands.
+function projectPortfolioCells(stream, {cells, bottom, cellCount = cells.length}, from){
+  const {pitch, gap, columns, rows, boxes} = stream;
+  const oldCount = rows.length, count = Math.ceil(bottom / 8), step = 8 * pitch;
+  const height = bottom ? bottom * pitch - gap : 0;
+  const changed = new Set([oldCount - 1, count - 1]);
+  const eachBand = (cell, visit) => {
+    const end = Math.floor((cell.top + cell.height - 1) / 8);
+    for (let i = Math.floor(cell.top / 8); i <= end; i++) visit(i);
+  };
+  for (let i = from; i < stream.cells.length; i++) eachBand(stream.cells[i], row => changed.add(row));
+  rows.length = count;
+  for (const index of changed){
+    const row = rows[index];
+    if (row) row.indices = row.indices.filter(i => i < from);
+  }
+  for (let i = oldCount; i < count; i++) rows[i] = {top:i * step, height:step, indices:[]};
+  boxes.length = stream.cells.length = cellCount;
+  for (let i = from; i < cellCount; i++){
+    const cell = stream.cells[i] = cells ? cells[i] : {left:i % columns, top:Math.floor(i / columns), width:1, height:1};
+    boxes[i] = {left:cell.left * pitch, top:cell.top * pitch,
+      width:cell.width * pitch - gap, height:cell.height * pitch - gap};
+    eachBand(cell, row => { rows[row].indices.push(i); changed.add(row); });
+  }
+  for (const index of changed){
+    const row = rows[index];
+    if (row){
+      row.height = Math.min(step, height - row.top);
+      row.indices.sort((a, b) => boxes[a].top - boxes[b].top || boxes[a].left - boxes[b].left);
+    }
+    for (let i = index - 1; i <= index + 1; i++) if (rows[i]) rows[i].fillers = undefined;
+  }
+  stream.height = height;
+}
+
+function portfolioMosaic(items, width, hideDates = false){
+  const stream = {...portfolioGrid(width), rows:[], boxes:[], cells:[]}, groups = [];
   for (let i = 0; i < items.length; i++){
     const it = items[i];
     if (!i || it.portfolioDate || it.portfolioDay !== items[i - 1].portfolioDay)
       groups.push({date:!!it.portfolioDate, sizes:[]});
-    groups.at(-1).sizes.push(portfolioTileSize(it));
+    groups.at(-1).sizes.push(portfolioTileSize(it.photo || it));
   }
-  const {cells, bottom} = portfolioPacking(groups, columns, hideDates);
-  const height = bottom ? bottom * pitch - gap : 0;
-  const boxes = cells.map(cell => ({left:cell.left * pitch, top:cell.top * pitch,
-    width:cell.width * pitch - gap, height:cell.height * pitch - gap}));
-  // Vertical slices keep thumbnails, fillers and outlines virtualized even when photos span rows.
-  const step = 8 * pitch;
-  for (let top = 0; top < height; top += step) rows.push({top, height:Math.min(step, height - top), indices:[]});
-  boxes.forEach((box, i) => {
-    const start = Math.max(0, Math.floor((box.top - gap) / step));
-    const end = Math.min(rows.length - 1, Math.floor((box.top + box.height + gap) / step));
-    for (let row = start; row <= end; row++) rows[row].indices.push(i);
-  });
-  for (const row of rows) row.indices.sort((a, b) => boxes[a].top - boxes[b].top || boxes[a].left - boxes[b].left);
-  return {rows, boxes, base, gap, height};
+  projectPortfolioCells(stream, portfolioPacking(groups, stream.columns, hideDates), 0);
+  return stream;
 }
 
 function portfolioFillerColor(square, neighbors, gap){
@@ -3867,12 +4729,13 @@ function portfolioFillers(stream, rowIndex){
   const filter = photoTimeline.extraValue && photoTimeline.extraType;
   const nearby = new Set(rows.slice(Math.max(0, rowIndex - 1), rowIndex + 2).flatMap(line => line.indices));
   for (const i of nearby){
-    const entry = entries[i], hex = entry.color_hex;
+    const entry = entries[i];
     if (entry.portfolioDate || entry.portfolioPending) continue;
+    const photo = entry.photo || entry, hex = photo.color_hex;
     if (/^#[\da-f]{6}$/i.test(hex))
       neighbors.push({box:boxes[i], rgb:hex.slice(1).match(/../g).map(value => parseInt(value, 16))});
-    const facts = portfolioPhotoFacts(entry, filter);
-    if (facts.length) photos.push({box:boxes[i], facts, name:entry.filename});
+    const facts = portfolioPhotoFacts(photo, filter);
+    if (facts.length) photos.push({box:boxes[i], facts, name:photo.filename});
   }
   for (const square of squares){
     square.color = portfolioFillerColor(square, neighbors, gap);
@@ -3918,12 +4781,12 @@ function portfolioDayOutline(boxes, gap){
   return segments;
 }
 
-function selectTimelineHighlights(day, width){
+function selectTimelineHighlights(day){
   const t = photoTimeline;
-  if (day.selectionView === t.view && day.selectionWidth === width && day.selectionCandidates === day.candidates &&
+  if (day.selectionView === t.view && day.selectionCandidates === day.candidates &&
       day.selectionTotal === day.total) return;
   day.items = day.candidates.slice(0, 15).sort(timelinePhotoOrder);
-  day.selectionView = t.view; day.selectionWidth = width; day.selectionCandidates = day.candidates;
+  day.selectionView = t.view; day.selectionCandidates = day.candidates;
   day.selectionTotal = day.total;
   day.portfolioLayout = null;
   if (state.timelineDay === day && !day.expanded){
@@ -3934,30 +4797,94 @@ function selectTimelineHighlights(day, width){
   }
 }
 
-function layoutPortfolioStream(width){
-  const t = photoTimeline, entries = [], regions = new Map();
-  for (const day of t.days){
-    selectTimelineHighlights(day, width);
+function invalidatePortfolioDay(index){
+  const t = photoTimeline;
+  if (t.view === "portfolio") t.portfolioDirty = Math.min(t.portfolioDirty, index);
+}
+
+function updatePortfolioDays(stream, from){
+  const t = photoTimeline, {entries, photos, regions, dayStarts, groups} = stream;
+  const first = groups[from]?.start ?? entries.length;
+  for (let i = from; i < groups.length; i++){
+    const day = groups[i].day;
+    regions.delete(day); dayStarts.delete(day.day);
+  }
+  for (let i = first; i < entries.length; i++) if (entries[i].photo) photos.delete(entries[i].id);
+  groups.length = from; entries.length = first;
+  for (let i = from; i < t.days.length; i++){
+    const day = t.days[i];
+    selectTimelineHighlights(day);
     const start = entries.length;
-    if (!t.hideDates) entries.push({portfolioDate:day.day, portfolioDay:day});
+    if (stream.showDates) entries.push({portfolioDate:day.day, portfolioDay:day});
     const items = timelineItems(day), pending = day.expanded && day.allNext !== null;
     if (pending) entries.push({portfolioPending:true, portfolioDay:day});
-    else items.forEach((it, index) => entries.push({...it, portfolioDay:day, portfolioIndex:index}));
-    regions.set(day, {start, end:entries.length, color:portfolioDayColor(day.day)});
-    day.portfolioLayout = {width, items, pending, total:day.total, boxes:[]};
+    else items.forEach((photo, index) => entries.push({id:photo.id, photo, portfolioDay:day, portfolioIndex:index}));
+    const sizes = [];
+    if (stream.showBigPics){
+      for (let j = start; j < entries.length; j++) sizes.push(portfolioTileSize(entries[j].photo || entries[j]));
+    }
+    const group = {day, index:i, start, end:entries.length, sizes, date:stream.showDates, color:portfolioDayColor(day.day)};
+    groups.push(group); regions.set(day, group);
+    day.portfolioLayout = {boxes:[]};
   }
-  const mosaic = portfolioMosaic(entries, width, t.hideDates);
-  const dayStarts = new Map(), photos = new Map();
-  entries.forEach((entry, index) => {
-    const day = entry.portfolioDay, box = mosaic.boxes[index];
-    day.portfolioLayout.base = mosaic.base;
-    if (index === regions.get(day).start) dayStarts.set(day.day, box);
-    if (!entry.portfolioDate && !entry.portfolioPending){
+  return first;
+}
+
+function layoutPortfolioStream(width){
+  const t = photoTimeline, grid = portfolioGrid(width);
+  let stream = t.portfolioStream;
+  if (!stream || stream.showDates !== t.showDates || stream.showBigPics !== t.showBigPics){
+    stream = t.portfolioStream = {showDates:t.showDates, showBigPics:t.showBigPics, entries:[], groups:[], regions:new Map(),
+      cells:[], rows:[], boxes:[], dayStarts:new Map(), photos:new Map(), offsets:[0], variants:new Map()};
+    t.portfolioDirty = 0;
+  }
+  const resized = grid.width !== stream.width;
+  const columnsChanged = grid.columns !== stream.columns;
+  const dirty = t.portfolioDirty;
+  if (!resized && dirty === Infinity) return stream;
+
+  const entryFrom = dirty === Infinity ? stream.entries.length : updatePortfolioDays(stream, dirty);
+  Object.assign(stream, grid);
+  if (resized) stream.rows.length = 0;
+  let from = resized ? 0 : entryFrom;
+  if (!stream.showBigPics){
+    const cellCount = stream.entries.length;
+    projectPortfolioCells(stream, {cellCount, bottom:Math.ceil(cellCount / stream.columns)}, from);
+  } else {
+    if (columnsChanged) stream.variants.clear();
+    // A day's placement can already depend on the following day's tiles.
+    const packFrom = columnsChanged ? 0 : Math.max(0, dirty - 1);
+    const winner = packFrom === Infinity ? stream.winner :
+      portfolioPacking(stream.groups, stream.columns, !stream.showDates, stream.variants, packFrom);
+    if (!resized){
+      let geometryFrom = winner === stream.winner ? stream.groups[packFrom]?.start ?? stream.entries.length : 0;
+      const end = Math.min(entryFrom, winner.cells.length);
+      while (geometryFrom < end){
+        const a = stream.cells[geometryFrom], b = winner.cells[geometryFrom];
+        if (!a || a.left !== b.left || a.top !== b.top || a.width !== b.width || a.height !== b.height) break;
+        geometryFrom++;
+      }
+      from = Math.min(geometryFrom, entryFrom);
+    }
+    projectPortfolioCells(stream, winner, from);
+    stream.winner = winner;
+  }
+  t.portfolioDirty = Infinity;
+
+  const {entries, boxes, regions, dayStarts, photos, groups, offsets} = stream;
+  const firstDay = entries[from] ? regions.get(entries[from].portfolioDay).index : groups.length;
+  for (let i = from; i < entries.length; i++){
+    const entry = entries[i], day = entry.portfolioDay, box = boxes[i], region = regions.get(day);
+    region.edges = undefined;
+    if (i === region.start) dayStarts.set(day.day, box);
+    if (entry.photo){
       day.portfolioLayout.boxes[entry.portfolioIndex] = box;
       photos.set(entry.id, box);
     }
-  });
-  return t.portfolioStream = {width, entries, dayStarts, photos, regions, ...mosaic};
+  }
+  for (let i = firstDay; i < groups.length; i++) offsets[i] = boxes[groups[i].start].top;
+  offsets.length = groups.length + 1; offsets[groups.length] = stream.height;
+  return stream;
 }
 
 function drawTimelineTagSelection(){
@@ -4040,13 +4967,22 @@ function timelineIndex(y){
   return lo;
 }
 
+function portfolioBandIndex(rows, y){
+  let lo = 0, hi = rows.length;
+  while (lo < hi){
+    const mid = (lo + hi) >> 1, row = rows[mid];
+    if (row.top + row.height < y) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+
 function timelinePosition(){
   const t = photoTimeline, stage = $("timelineStage");
   const top = stage.getBoundingClientRect().top + window.scrollY;
   const local = window.scrollY - top;
   if (t.view === "portfolio" && t.portfolioStream){
     const stream = t.portfolioStream;
-    const line = stream.rows.find(row => row.top + row.height >= local);
+    const line = stream.rows[portfolioBandIndex(stream.rows, local)];
     let index;
     for (const i of line?.indices || []){
       const box = stream.boxes[i];
@@ -4055,7 +4991,7 @@ function timelinePosition(){
     }
     index ??= line?.indices[0];
     const entry = stream.entries[index], box = stream.boxes[index];
-    return {day:entry?.portfolioDay.day, index:t.days.indexOf(entry?.portfolioDay), photoId:entry?.id,
+    return {day:entry?.portfolioDay.day, index:t.dayIndices.get(entry?.portfolioDay.day), photoId:entry?.id,
       within:box ? local - box.top : local, portfolio:true};
   }
   // Scroll positions may round down while photo/day heights remain fractional.
@@ -4064,26 +5000,59 @@ function timelinePosition(){
   return {day:t.days[index]?.day, index, within:within >= -1 ? Math.max(0, within) : within};
 }
 
+function portfolioThumbnailAnchor(){
+  const stream = photoTimeline.portfolioStream;
+  if (!stream) return null;
+  const stageTop = $("timelineStage").getBoundingClientRect().top;
+  const top = Math.max(0, $("timelineTools").getBoundingClientRect().bottom) - stageTop;
+  const bottom = innerHeight - stageTop;
+  if (top >= bottom) return null;
+  let anchor, clipped;
+  for (let row = portfolioBandIndex(stream.rows, top);
+    row < stream.rows.length && stream.rows[row].top < bottom && anchor === undefined; row++){
+    for (const i of stream.rows[row].indices){
+      const box = stream.boxes[i];
+      if (box.top >= bottom) break;
+      if (!stream.entries[i].photo || box.top + box.height <= top) continue;
+      if (box.top >= top){ anchor = i; break; }
+      if (clipped === undefined || box.top > stream.boxes[clipped].top) clipped = i;
+    }
+  }
+  anchor ??= clipped;
+  if (anchor === undefined) return null;
+  const box = stream.boxes[anchor], within = Math.max(0, top - box.top);
+  return {photoId:stream.entries[anchor].id, within, screenY:stageTop + box.top + within};
+}
+
 function layoutPhotoTimeline(preserve = true, position = null){
   if (state.page !== "timeline") return;
   const t = photoTimeline, stage = $("timelineStage");
-  const previous = position || timelinePosition();
+  const previous = preserve && (position || timelinePosition());
   const top = stage.getBoundingClientRect().top + window.scrollY;
   const width = stage.clientWidth;
   const portfolio = t.view === "portfolio";
   if (portfolio){
-    const stream = layoutPortfolioStream(width);
-    t.offsets = t.days.map(day => stream.dayStarts.get(day.day)?.top || 0); t.offsets.push(stream.height);
+    const stream = layoutPortfolioStream(t.resizeTimer && t.portfolioStream ? t.portfolioStream.width : width);
+    t.offsets = stream.offsets;
     stage.style.height = stream.height + "px";
-    if (preserve && previous.day && previous.within >= 0){
-      const box = stream.photos.get(previous.photoId) || stream.dayStarts.get(previous.day);
+    if (preserve && previous.screenY !== undefined){
+      const box = stream.photos.get(previous.photoId);
+      if (box){
+        const target = top + box.top + Math.min(previous.within, box.height - 1) - previous.screenY;
+        const maximum = Math.max(0, document.scrollingElement.scrollHeight - innerHeight);
+        const next = Math.max(0, Math.min(target, maximum));
+        if (Math.abs(next - scrollY) > 1) window.scrollTo(0, next);
+      }
+    } else if (preserve && previous.day && previous.within >= 0){
+      const nearest = t.days[Math.min(previous.index, t.days.length - 1)];
+      const box = stream.photos.get(previous.photoId) || stream.dayStarts.get(previous.day) || stream.dayStarts.get(nearest?.day);
       if (box) window.scrollTo(0, top + box.top + (previous.portfolio ? Math.min(previous.within, box.height - 1) : 0));
     }
     return renderPortfolioStream();
   }
   const {narrow, rail, cols, tile} = timelineGrid(width);
   if (t.narrow !== narrow){
-    t.mounted.forEach(row => row.remove()); t.mounted.clear();
+    t.mounted.forEach(removeThumbTree); t.mounted.clear();
   }
   Object.assign(t, {narrow, cols, tile});
   stage.style.setProperty("--timeline-rail", rail + "px");
@@ -4091,22 +5060,21 @@ function layoutPhotoTimeline(preserve = true, position = null){
   document.documentElement.style.setProperty("--timeline-tools", $("timelineTools").offsetHeight + "px");
   t.offsets = [0];
   t.days.forEach(day => {
-    selectTimelineHighlights(day, width);
+    selectTimelineHighlights(day);
     const height = Math.max(day.expanded || day.total > day.items.length ? (narrow ? 325 : 215) : 185,
-          Math.ceil(timelinePhotoCount(day) / cols) * (tile + 6) - 6) + 32;
+          Math.ceil(timelinePhotoCount(day) / cols) * (tile + 6) - 6) + 2 * TIMELINE_DAY_PADDING;
     t.offsets.push(t.offsets.at(-1) + height);
   });
   stage.style.height = t.offsets.at(-1) + "px";
   t.mounted.forEach((el, day) => {
-    const index = t.days.findIndex(d => d.day === day);
-    if (index < 0){ el.remove(); t.mounted.delete(day); return; }
+    const index = t.dayIndices.get(day);
+    if (index === undefined){ removeThumbTree(el); t.mounted.delete(day); return; }
     el.style.top = t.offsets[index] + "px";
     el.style.height = t.offsets[index + 1] - t.offsets[index] + "px";
     el.dataset.index = index;
   });
   if (preserve && previous.within >= 0 && previous.day && t.days.length){
-    let index = t.days.findIndex(day => day.day === previous.day);
-    if (index < 0) index = Math.min(previous.index, t.days.length - 1);
+    const index = t.dayIndices.get(previous.day) ?? Math.min(previous.index, t.days.length - 1);
     const within = Math.min(previous.within, t.offsets[index + 1] - t.offsets[index] - 1);
     window.scrollTo(0, top + t.offsets[index] + within);
   }
@@ -4122,7 +5090,7 @@ function analyseTimelineDay(day){
   navigatePage("statistics");
 }
 
-function mountTimelineDay(day, index){
+function mountTimelineDay(day, index, thumbWindow, local, before){
   const row = document.createElement("section");
   row.className = "timeline-day" + (photoTimeline.narrow ? " narrow" : "");
   row.dataset.day = day.day; row.dataset.index = index;
@@ -4157,12 +5125,12 @@ function mountTimelineDay(day, index){
   actions.append(toggle, progress, retry);
   if (photoTimeline.narrow || photoTimeline.view === "portfolio"){ date.appendChild(actions); row.append(date, photos); }
   else row.append(date, photos, actions);
+  row.photos = photos;
   row.photoNodes = new Map();
-  const next = Array.from($("timelineStage").children).find(el => +el.dataset.index > index);
-  $("timelineStage").insertBefore(row, next || null);
+  $("timelineStage").insertBefore(row, before);
   photoTimeline.mounted.set(day.day, row);
   updateTimelineDayControls(day);
-  renderTimelinePhotos(day, row);
+  renderTimelinePhotos(day, row, thumbWindow, local);
 }
 
 function updateTimelineDayControls(day){
@@ -4183,26 +5151,29 @@ function updateTimelineDayControls(day){
   actions.querySelector(".timeline-all-retry").hidden = !day.allError;
 }
 
-function timelinePhotoTitle(it, showDate = true){
+function timelinePhotoTitle(it, showComment = true){
   const present = value => value !== null && value !== undefined && value !== "";
   const value = (raw, prefix = "", suffix = "") => present(raw) ? prefix + raw + suffix : "—";
-  const lines = [it.filename || ""];
-  if (showDate) lines.push(it.taken || "");
-  lines.push("Camera model: " + value(it.camera));
+  const lines = [it.filename || "", "Taken: " + photoTakenText(it), "Camera model: " + value(it.camera)];
   if (it.has_raw) lines.push("RAW file available");
   if (present(it.lens)) lines.push("Lens: " + it.lens);
   lines.push("Focal length: " + value(it.focal, "", " mm") + " · Aperture: " + value(it.fnumber, "f/") +
     " · ISO: " + value(it.iso) + " · Shutter speed: " + value(it.shutter));
   const tags = tagsOf(it);
   if (tags.length) lines.push("Tags: " + tags.join(", "));
-  if (it.comment) lines.push("Comment: " + it.comment);
+  if (showComment && it.comment) lines.push("Comment: " + it.comment);
   return lines.join("\n");
 }
 
 function updateTimelinePhotoInfo(button, it){
-  const portfolio = photoTimeline.view === "portfolio";
-  button.title = timelinePhotoTitle(it, !portfolio || !photoTimeline.hideDates);
-  button.setAttribute("aria-label", button.title);
+  const t = photoTimeline, portfolio = t.view === "portfolio", compact = portfolio && !t.showBigPics;
+  const badge = button.querySelector(".timeline-badge"), rating = !portfolio || compact ? effRating(it) : null;
+  badge.textContent = !rating ? "" : rating === "great" ? "5+" : rating === "bad" ? "✗ bad" : "★".repeat(+rating);
+  badge.hidden = !rating;
+  button.title = timelinePhotoTitle(it, !compact);
+  const ratingLabel = compact && rating
+    ? "\nRating: " + (rating === "great" ? "5+" : rating === "bad" ? "Bad" : rating + "/5") : "";
+  button.setAttribute("aria-label", button.title + ratingLabel);
   if (portfolio){
     const caption = button.querySelector(".portfolio-caption");
     caption.textContent = portfolioFeatured(it) ? it.comment || "" : "";
@@ -4216,21 +5187,18 @@ function updateTimelinePhotoInfo(button, it){
 }
 
 function refreshTimelineAnnotations(it){
-  const annotations = {};
-  if ("tags" in it) annotations.tags = it.tags;
-  if ("comment" in it) annotations.comment = it.comment;
-  photoTimeline.days.forEach(day => {
-    if (day.day !== (it.taken || "").slice(0, 10)) return;
-    [day.candidates, day.items, day.allItems, day.details || []].forEach(items =>
-      items.forEach(photo => { if (photo.id === it.id) Object.assign(photo, annotations); }));
-    const row = photoTimeline.mounted.get(day.day);
-    if (row) row.photoNodes.forEach(button => {
-      if (button.dataset.pid === String(it.id)){
-        const cached = day.allById.get(it.id) || day.items.find(photo => photo.id === it.id);
-        updateTimelinePhotoInfo(button, cached || it);
-      }
-    });
-  });
+  photoNodes(".timeline-photo", it.id).forEach(button => updateTimelinePhotoInfo(button, it));
+}
+
+function invalidatePortfolioFillers(id){
+  const stream = photoTimeline.portfolioStream;
+  if (!stream?.showBigPics) return;
+  const box = stream.photos.get(id);
+  if (!box) return;
+  const start = Math.floor(Math.round(box.top / stream.pitch) / 8);
+  const end = Math.floor((Math.round((box.top + box.height + stream.gap) / stream.pitch) - 1) / 8);
+  for (let i = start - 1; i <= end + 1; i++) if (stream.rows[i]) stream.rows[i].fillers = undefined;
+  schedulePhotoTimeline();
 }
 
 function createTimelinePhoto(day, it){
@@ -4248,57 +5216,65 @@ function createTimelinePhoto(day, it){
   } else button.appendChild(rawBadge(it));
   const placeholder = document.createElement("span"); placeholder.className = "noimg";
   placeholder.textContent = (it.ext || "image").toUpperCase(); button.appendChild(placeholder);
-  const rating = effRating(it);
-  if (rating && !portfolio){
-    const badge = document.createElement("span"); badge.className = "timeline-badge";
-    badge.textContent = rating === "great" ? "5+" : rating === "bad" ? "✗ bad" : "★".repeat(+rating);
-    button.appendChild(badge);
+  const rating = document.createElement("span"); rating.className = "timeline-badge";
+  button.appendChild(rating);
+  if (!portfolio){
+    const annotations = document.createElement("span"); annotations.className = "timeline-annotations";
+    annotations.setAttribute("aria-hidden", "true");
+    [["timeline-tags-badge", TAG_SVG], ["timeline-comment-badge", NOTE_SVG]].forEach(([name, svg]) => {
+      const badge = document.createElement("span"); badge.className = "timeline-annotation " + name;
+      badge.innerHTML = svg; annotations.appendChild(badge);
+    });
+    button.appendChild(annotations);
   }
-  const annotations = document.createElement("span"); annotations.className = "timeline-annotations";
-  annotations.setAttribute("aria-hidden", "true");
-  [["timeline-tags-badge", TAG_SVG], ["timeline-comment-badge", NOTE_SVG]].forEach(([name, svg]) => {
-    const badge = document.createElement("span"); badge.className = "timeline-annotation " + name;
-    badge.innerHTML = svg; annotations.appendChild(badge);
-  });
-  if (!portfolio) button.appendChild(annotations);
   updateTimelinePhotoInfo(button, it);
   button.onclick = () => openTimelinePhoto(day, it.id, button);
   return button;
 }
 
-function renderTimelinePhotos(day, row){
-  const t = photoTimeline, photos = row.querySelector(".timeline-photos");
-  photos.classList.toggle("expanded", !!day.expanded);
+function renderTimelinePhotos(day, row, thumbWindow, local){
+  const t = photoTimeline, photos = row.photos, expanded = !!day.expanded;
+  const {cols, tile} = t, pitch = tile + 6;
+  const wasExpanded = row.photosExpanded;
+  const geometryChanged = wasExpanded !== expanded || row.photoCols !== cols || row.photoSize !== tile;
+  if (wasExpanded !== expanded) photos.classList.toggle("expanded", expanded);
   // Until all lightweight records arrive, unknown photos might belong before
   // any loaded one. Keep placeholders instead of moving visible photos later.
   const items = day.expanded && day.allNext !== null ? [] : timelineItems(day);
   const count = timelinePhotoCount(day);
+  const height = expanded ? Math.max(0, Math.ceil(count / cols) * pitch - 6) : null;
+  if (row.photosHeight !== height){
+    photos.style.height = height === null ? "" : height + "px";
+    row.photosHeight = height;
+  }
+  const top = t.offsets[+row.dataset.index] - local + TIMELINE_DAY_PADDING;
   let from = 0, until = count;
-  if (day.expanded){
-    photos.style.height = Math.max(0, Math.ceil(count / t.cols) * (t.tile + 6) - 6) + "px";
-    const top = photos.getBoundingClientRect().top;
-    from = Math.max(0, Math.floor((-top - 700) / (t.tile + 6)) * t.cols);
-    until = Math.max(from, Math.min(count, Math.ceil((window.innerHeight - top + 900) / (t.tile + 6)) * t.cols));
+  if (expanded){
+    from = Math.max(0, Math.floor((-top - 700) / pitch) * cols);
+    until = Math.max(from, Math.min(count, Math.ceil((window.innerHeight - top + 900) / pitch) * cols));
   }
   row.photoNodes.forEach((button, index) => {
     if (index < from || index >= until || String(items[index]?.id || "") !== (button.dataset.pid || "")){
-      button.remove(); row.photoNodes.delete(index);
+      removeThumbTree(button); row.photoNodes.delete(index);
     }
   });
+  let before = photos.firstElementChild;
   for (let i = from; i < until; i++){
     let button = row.photoNodes.get(i);
-    if (!button){
+    const newButton = !button, tileTop = Math.floor(i / cols) * pitch;
+    if (newButton){
       button = createTimelinePhoto(day, items[i]);
-      const next = Array.from(photos.children).find(el => +el.dataset.index > i);
-      button.dataset.index = i; photos.insertBefore(button, next || null); row.photoNodes.set(i, button);
+      button.dataset.index = i; photos.insertBefore(button, before); row.photoNodes.set(i, button);
       if (items[i])
-        queueThumb(button, items[i].id, 200, () => state.page === "timeline" && button.isConnected);
-    }
-    if (day.expanded){
-      Object.assign(button.style, {top:Math.floor(i / t.cols) * (t.tile + 6) + "px",
-        left:(i % t.cols) * (t.tile + 6) + "px", width:t.tile + "px", height:t.tile + "px"});
-    }
+        queueThumb(button, items[i], 200, {virtualized:true, valid:() => state.page === "timeline"});
+    } else before = button.nextElementSibling;
+    if (expanded && (newButton || geometryChanged))
+      Object.assign(button.style, {top:tileTop + "px", left:(i % cols) * pitch + "px", width:tile + "px", height:tile + "px"});
+    else if (!expanded && wasExpanded && !newButton)
+      Object.assign(button.style, {top:"", left:"", width:"", height:""});
+    if (items[i]) trackTimelineThumb(thumbWindow, button, top + tileTop, tile);
   }
+  row.photosExpanded = expanded; row.photoCols = cols; row.photoSize = tile;
   if (day.expanded && !day.allLoading && !day.allError && day.allNext !== null && until > items.length)
     loadAllTimelineDay(day);
 }
@@ -4309,20 +5285,17 @@ function renderPortfolioFillers(stage, stream, first, end){
     layer = document.createElement("div"); layer.id = "portfolioFillers"; layer.className = "portfolio-fillers";
     stage.prepend(layer);
   }
-  if (layer.stream !== stream){
-    layer.replaceChildren(); layer.stream = stream;
-  }
   const mounted = new Set();
   for (const group of Array.from(layer.children)){
     const index = Number(group.dataset.row);
-    if (index < first || index >= end) group.remove();
+    if (index < first || index >= end || group.squares !== stream.rows[index].fillers) group.remove();
     else mounted.add(index);
   }
   for (let i = first; i < end; i++){
     if (mounted.has(i)) continue;
     const row = stream.rows[i], squares = row.fillers ??= portfolioFillers(stream, i);
     if (!squares.length) continue;
-    const group = document.createElement("div"); group.dataset.row = i;
+    const group = document.createElement("div"); group.dataset.row = i; group.squares = squares;
     for (const box of squares){
       const tile = document.createElement("div"); tile.className = "portfolio-filler";
       Object.assign(tile.style, {left:box.left + "px", top:box.top + "px", width:box.width + "px",
@@ -4400,15 +5373,16 @@ function renderPortfolioOutlines(stage, stream, local, wanted){
   context.restore();
 }
 
+function portfolioEntryKey(entry){
+  return entry.portfolioDate ? "date" : entry.portfolioPending ? "pending" : String(entry.id);
+}
+
 function renderPortfolioStream(){
   const t = photoTimeline, stage = $("timelineStage"), stream = t.portfolioStream;
   if (!stream || state.page !== "timeline" || t.view !== "portfolio") return;
+  const thumbWindow = startTimelineThumbWindow();
   const local = -stage.getBoundingClientRect().top, wanted = new Map(), seen = new Set();
-  let lo = 0, hi = stream.rows.length;
-  while (lo < hi){
-    const mid = (lo + hi) >> 1, line = stream.rows[mid];
-    if (line.top + line.height < local - 700) lo = mid + 1; else hi = mid;
-  }
+  const lo = portfolioBandIndex(stream.rows, local - 700);
   let end = lo;
   for (; end < stream.rows.length && stream.rows[end].top < local + innerHeight + 900; end++){
     const line = stream.rows[end];
@@ -4420,14 +5394,15 @@ function renderPortfolioStream(){
       wanted.get(day).push(i);
     }
   }
-  renderPortfolioFillers(stage, stream, lo, end);
-  if (t.hideDayBorders) $("portfolioOutlines")?.remove();
+  if (!stream.showBigPics) $("portfolioFillers")?.remove();
+  else renderPortfolioFillers(stage, stream, lo, end);
+  if (!t.showDayBorders) $("portfolioOutlines")?.remove();
   else renderPortfolioOutlines(stage, stream, local, wanted);
   const wantedDays = new Set([...wanted.keys()].map(day => day.day));
   t.mounted.forEach((row, value) => {
     if (!wantedDays.has(value)){
-      row.remove(); t.mounted.delete(value);
-      const day = t.days.find(day => day.day === value); if (day) day.details = null;
+      removeThumbTree(row); t.mounted.delete(value);
+      const day = t.days[t.dayIndices.get(value)]; if (day) day.details = null;
     }
   });
   for (const [day, indices] of wanted){
@@ -4435,23 +5410,33 @@ function renderPortfolioStream(){
     if (!row){
       row = document.createElement("section"); row.className = "portfolio-group"; row.dataset.day = day.day;
       row.photoNodes = new Map(); row.portfolioNodes = new Map(); row.streamNodes = new Map();
-      const next = Array.from(stage.children).find(el => t.days.findIndex(day => day.day === el.dataset.day) > t.days.indexOf(day));
+      const next = Array.from(stage.children).find(el => t.dayIndices.get(el.dataset.day) > t.dayIndices.get(day.day));
       stage.insertBefore(row, next || null); t.mounted.set(day.day, row);
     }
-    const showDates = !t.hideDates, datesChanged = row.hasAttribute("aria-label") !== showDates;
+    const datesChanged = row.hasAttribute("aria-label") !== stream.showDates;
+    const modeChanged = row.showBigPics !== stream.showBigPics;
+    if (modeChanged) row.showBigPics = stream.showBigPics;
     if (datesChanged){
-      if (showDates) row.setAttribute("aria-label", day.day);
+      if (stream.showDates) row.setAttribute("aria-label", day.day);
       else row.removeAttribute("aria-label");
     }
-    const key = it => it.portfolioDate ? "date" : it.portfolioPending ? "pending" : String(it.id);
-    const keys = new Set(indices.map(i => key(stream.entries[i])));
-    row.streamNodes.forEach((tile, value) => { if (!keys.has(value)){ tile.remove(); row.streamNodes.delete(value); } });
-    row.photoNodes.clear(); row.portfolioNodes.clear();
-    let before = row.firstChild;
-    for (const i of indices.sort((a, b) => a - b)){
-      const entry = stream.entries[i], box = stream.boxes[i], value = key(entry);
-      // Annotation edits update the day cache without rebuilding the layout.
-      const photo = timelineItems(day)[entry.portfolioIndex];
+    const region = stream.regions.get(day);
+    const orderChanged = row.region !== region || indices.length !== row.mountedIndices.size ||
+      indices.some(index => !row.mountedIndices.has(index));
+    if (orderChanged){
+      row.region = region;
+      row.mountedIndices = new Set(indices);
+      row.orderedIndices = indices.sort((a, b) => a - b);
+      const keys = new Set(indices.map(i => portfolioEntryKey(stream.entries[i])));
+      row.streamNodes.forEach((tile, value) => {
+        if (!keys.has(value)){ removeThumbTree(tile); row.streamNodes.delete(value); }
+      });
+      row.photoNodes.clear(); row.portfolioNodes.clear();
+    }
+    let before = row.firstElementChild;
+    for (const i of row.orderedIndices){
+      const entry = stream.entries[i], box = stream.boxes[i], value = portfolioEntryKey(entry);
+      const photo = entry.photo;
       let tile = row.streamNodes.get(value);
       const newTile = !tile;
       if (newTile){
@@ -4469,26 +5454,51 @@ function renderPortfolioStream(){
         }
         row.streamNodes.set(value, tile);
       }
-      // Keyboard navigation follows the photo deck when small tiles fill
-      // spaces around larger photos in the same day.
-      if (tile !== before) row.insertBefore(tile, before);
-      before = tile.nextSibling; tile.dataset.streamIndex = i;
-      Object.assign(tile.style, {left:box.left + "px", top:box.top + "px", width:box.width + "px", height:box.height + "px"});
-      if (entry.portfolioPending) tile.textContent = day.allError ? "Could not load photos. Use Refresh to retry." : "Loading photos…";
+      if (orderChanged){
+        // Keyboard navigation follows the deck, even when the mosaic packs tiles out of that order.
+        if (tile !== before) row.insertBefore(tile, before);
+        before = tile.nextElementSibling;
+        if (tile.dataset.streamIndex !== String(i)) tile.dataset.streamIndex = i;
+      }
+      if (tile.portfolioBox !== box){
+        Object.assign(tile.style, {left:box.left + "px", top:box.top + "px", width:box.width + "px", height:box.height + "px"});
+        if (photo) tile.firstElementChild.style.height = box.height + "px";
+        tile.portfolioBox = box;
+      }
+      if (entry.portfolioPending){
+        const message = day.allError ? "Could not load photos. Use Refresh to retry." : "Loading photos…";
+        if (tile.textContent !== message) tile.textContent = message;
+      }
       else if (!entry.portfolioDate){
         const button = tile.firstElementChild;
-        button.style.height = box.height + "px";
-        if (!newTile && datesChanged) updateTimelinePhotoInfo(button, photo);
-        row.portfolioNodes.set(entry.portfolioIndex, tile); row.photoNodes.set(entry.portfolioIndex, button);
-        // An idle thumbnail queue checks isConnected as soon as a job is added.
-        if (newTile) queueThumb(button, photo.id, portfolioFeatured(photo) ? 800 : 200,
-          () => state.page === "timeline" && button.isConnected, image => portfolioThumbnailLoaded(photo, image));
+        if (!newTile && modeChanged) updateTimelinePhotoInfo(button, photo);
+        if (orderChanged){
+          row.portfolioNodes.set(entry.portfolioIndex, tile);
+          row.photoNodes.set(entry.portfolioIndex, button);
+        }
+        if (newTile || modeChanged){
+          const size = portfolioFeatured(photo) ? 800 : 200;
+          if (button.thumbJob?.size !== size) queueThumb(button, photo, size, {
+            virtualized:true, valid:() => state.page === "timeline",
+            loaded:image => portfolioThumbnailLoaded(photo, image, day)
+          });
+        }
+        trackTimelineThumb(thumbWindow, button, box.top - local, box.height);
       }
     }
     if (day.expanded && day.allNext !== null && !day.allLoading && !day.allError) loadAllTimelineDay(day);
   }
+  commitTimelineThumbWindow(thumbWindow);
   if (t.started && !t.ended && !t.loading && !t.error && ![...wanted.keys()].some(day => day.expanded && day.allNext !== null) &&
-      $("timelineFooter").getBoundingClientRect().top < innerHeight + 800) loadTimelineDays();
+      stream.height - local < innerHeight + 800) loadTimelineDays();
+}
+
+function removeTimelineDay(index){
+  const t = photoTimeline;
+  const [day] = t.days.splice(index, 1);
+  t.dayIndices.delete(day.day);
+  for (let i = index; i < t.days.length; i++) t.dayIndices.set(t.days[i].day, i);
+  invalidatePortfolioDay(index);
 }
 
 function toggleTimelineDay(day){
@@ -4496,14 +5506,10 @@ function toggleTimelineDay(day){
   const t = photoTimeline, position = timelinePosition();
   day.expanded = !day.expanded;
   day.details = null;
-  if (day.expanded && !day.allItems){
-    day.allItems = day.items.map(it => ({...it}));
-    day.allById = new Map(day.allItems.map(it => [it.id, it]));
-    day.allNext = 0;
-  }
   const row = t.mounted.get(day.day);
-  if (row){ row.remove(); t.mounted.delete(day.day); }
-  if (!day.expanded && !day.items.length) t.days.splice(t.days.indexOf(day), 1);
+  if (row){ removeThumbTree(row); t.mounted.delete(day.day); }
+  if (!day.expanded && !day.items.length) removeTimelineDay(t.dayIndices.get(day.day));
+  prunePhotos();
   layoutPhotoTimeline(true, position);
   t.mounted.get(day.day)?.querySelector(".timeline-toggle-all").focus({preventScroll:true});
 }
@@ -4513,18 +5519,18 @@ function loadAllTimelineDay(day){
   if (day.allTask) return day.allTask;
   if (day.allNext === null) return Promise.resolve();
   const t = photoTimeline, epoch = t.epoch, serial = day.serial;
+  const current = () => epoch === t.epoch && serial === day.serial && t.days[t.dayIndices.get(day.day)] === day;
   day.allLoading = true; day.allError = false; updateTimelineDayControls(day);
   const task = (async () => {
     do {
       const offset = day.allNext;
-      const data = await ask("timeline-all-" + day.day, timelineDayURL(day, {offset, limit:500}));
-      if (epoch !== t.epoch || serial !== day.serial || !t.days.includes(day)) return;
+      const {data, version} = await ask("timeline-all-" + day.day, timelineDayURL(day, {offset, limit:500}), true);
+      if (!current()) return;
       if (!Array.isArray(data.items) || (data.next !== null && data.next <= offset))
         throw new Error("Invalid day response");
-      data.items.forEach(it => {
-        const cached = day.allById.get(it.id);
-        if (cached) Object.assign(cached, it);
-        else { day.allItems.push(it); day.allById.set(it.id, it); }
+      data.items.forEach(record => {
+        const it = mergePhoto(record, version);
+        if (!day.allById.has(it.id)){ day.allItems.push(it); day.allById.set(it.id, it); }
       });
       day.total = data.total; day.allNext = data.next;
       updateTimelineDayControls(day);
@@ -4532,14 +5538,16 @@ function loadAllTimelineDay(day){
       // collapsing it pauses after this batch; remounting resumes the cursor.
     } while (day.allNext !== null && day.expanded &&
              (t.mounted.has(day.day) || state.timelineDay === day));
-    if (day.allNext === null) day.allItems.sort(timelinePhotoOrder);
-    layoutPhotoTimeline(true, timelinePosition());
+    if (day.allNext === null){
+      day.allItems.sort(timelinePhotoOrder);
+      invalidatePortfolioDay(t.dayIndices.get(day.day));
+    }
+    if (t.view !== "portfolio" || day.allNext === null) layoutPhotoTimeline();
   })().catch(e => {
-    if (epoch === t.epoch && serial === day.serial && t.days.includes(day) && e.name !== "AbortError")
-      day.allError = true;
+    if (current() && e.name !== "AbortError") day.allError = true;
   })
     .finally(() => {
-      if (epoch !== t.epoch || serial !== day.serial || !t.days.includes(day)) return;
+      if (!current()) return;
       day.allLoading = false; day.allTask = null;
       updateTimelineDayControls(day); schedulePhotoTimeline();
     });
@@ -4551,31 +5559,56 @@ function renderPhotoTimeline(){
   if (state.page !== "timeline") return;
   if (photoTimeline.view === "portfolio") return renderPortfolioStream();
   const t = photoTimeline, stage = $("timelineStage");
+  const thumbWindow = startTimelineThumbWindow();
   const local = -stage.getBoundingClientRect().top;
   const from = timelineIndex(local - 700), until = local + window.innerHeight + 900;
   const wanted = new Set();
   for (let i = from; i < t.days.length && t.offsets[i] < until; i++) wanted.add(t.days[i].day);
   t.mounted.forEach((el, day) => {
     if (!wanted.has(day)){
-      el.remove(); t.mounted.delete(day);
-      const cached = t.days.find(d => d.day === day);
+      removeThumbTree(el); t.mounted.delete(day);
+      const cached = t.days[t.dayIndices.get(day)];
       if (cached) cached.details = null;
     }
   });
+  let before = stage.firstElementChild;
   for (let i = from; i < t.days.length && t.offsets[i] < until; i++){
-    if (!t.mounted.has(t.days[i].day)) mountTimelineDay(t.days[i], i);
-    else renderTimelinePhotos(t.days[i], t.mounted.get(t.days[i].day));
+    const day = t.days[i], row = t.mounted.get(day.day);
+    if (row){
+      renderTimelinePhotos(day, row, thumbWindow, local);
+      before = row.nextElementSibling;
+    } else mountTimelineDay(day, i, thumbWindow, local, before);
   }
+  commitTimelineThumbWindow(thumbWindow);
   if (t.started && !t.ended && !t.loading && !t.error &&
-      $("timelineFooter").getBoundingClientRect().top < window.innerHeight + 800) loadTimelineDays();
+      t.offsets.at(-1) - local < window.innerHeight + 800) loadTimelineDays();
 }
 
 function schedulePhotoTimeline(){
   if (state.page !== "timeline" || photoTimeline.frame) return;
   photoTimeline.frame = requestAnimationFrame(() => { photoTimeline.frame = 0; renderPhotoTimeline(); });
 }
-window.addEventListener("scroll", schedulePhotoTimeline, {passive:true});
-window.addEventListener("resize", () => layoutPhotoTimeline());
+window.addEventListener("scroll", () => {
+  if (state.page !== "timeline") return;
+  const position = scrollY;
+  if (position !== thumbScrollPosition) thumbScrollDirection = Math.sign(position - thumbScrollPosition);
+  thumbScrollPosition = position;
+  clearTimeout(thumbScrollTimer);
+  thumbScrollTimer = setTimeout(() => {
+    thumbScrollTimer = 0;
+    thumbCanceledDuringScroll = false;
+    schedulePump();
+    if (photoTimeline.pendingRatios.size) requestPortfolioLayout();
+  }, 150);
+  schedulePhotoTimeline();
+}, {passive:true});
+window.addEventListener("resize", () => {
+  const t = photoTimeline;
+  if (state.page !== "timeline") return;
+  if (t.view !== "portfolio") return layoutPhotoTimeline();
+  clearTimeout(t.resizeTimer);
+  t.resizeTimer = setTimeout(() => { t.resizeTimer = 0; layoutPhotoTimeline(); }, 150);
+});
 new ResizeObserver(() => {
   if (state.page === "timeline"){
     measureTop();
@@ -4601,15 +5634,23 @@ function loadTimelineDays(){
   const epoch = t.epoch;
   t.loading = true; t.error = false; t.started = true; timelineStatus();
   const extra = t.next ? {cursor:t.next} : {};
-  return ask("timeline-days", timelineURL(extra)).then(data => {
+  return ask("timeline-days", timelineURL(extra), true).then(({data, version}) => {
     if (epoch !== t.epoch) return;
     if (!Array.isArray(data.days)) throw new Error("Invalid timeline response");
-    const known = new Set(t.days.map(day => day.day));
-    t.days.push(...data.days.filter(day => !known.has(day.day)).map(day => prepareTimelineDay(day)));
+    const first = t.days.length, added = new Map();
+    for (const day of data.days){
+      if (!t.dayIndices.has(day.day) && !added.has(day.day))
+        added.set(day.day, prepareTimelineDay(day, undefined, version));
+    }
+    for (const [date, day] of added){
+      t.dayIndices.set(date, t.days.length);
+      t.days.push(day);
+    }
+    if (first < t.days.length) invalidatePortfolioDay(first);
     t.next = data.next; t.ended = !data.next;
     state.files = !!data.files;
     if (data.version) $("ver").textContent = "v" + data.version;
-    layoutPhotoTimeline(false);
+    layoutPhotoTimeline(t.view === "portfolio");
   }).catch(e => {
     if (epoch === t.epoch && e.name !== "AbortError") t.error = true;
   }).finally(() => {
@@ -4619,40 +5660,51 @@ function loadTimelineDays(){
 }
 
 function resetPhotoTimeline(reshuffle = true){
-  const t = photoTimeline;
+  const t = photoTimeline, stage = $("timelineStage");
   closeTimelineBulk();
   closeDetail();
-  t.epoch++; t.days = []; t.offsets = [0]; t.mounted.clear(); t.dirty.clear(); t.updating.clear();
-  t.portfolioStream = null;
+  t.epoch++; t.days = []; t.dayIndices.clear(); t.offsets = [0]; t.mounted.clear(); t.dirty.clear(); t.updating.clear();
+  clearTimeout(t.resizeTimer); t.resizeTimer = 0;
+  cancelAnimationFrame(t.layoutFrame); t.layoutFrame = 0;
+  t.pendingRatios.clear();
+  t.portfolioStream = null; t.portfolioDirty = Infinity;
   t.next = null; t.started = false; t.loading = false; t.ended = false; t.error = false; t.scrollY = 0;
   if (reshuffle) t.seed = timelineSeed();
   Object.keys(ctl).filter(key => key.startsWith("timeline-") && key !== "timeline-tags")
     .forEach(key => ctl[key].abort());
   invalidateTimelineOptions();
   if ($("timelineFilterOptions").open && t.extraType) loadTimelineOptions();
-  $("timelineStage").replaceChildren(); $("timelineStage").style.height = "0px";
+  releaseThumbs(stage);
+  timelineThumbWindow = null;
+  stage.replaceChildren(); stage.style.height = "0px";
   window.scrollTo(0, 0);
   loadTimelineDays();
 }
 $("timelineRefresh").onclick = () => resetPhotoTimeline();
 $("timelineRetry").onclick = loadTimelineDays;
-$("portfolioHideBorders").onchange = event => {
-  photoTimeline.hideDayBorders = event.target.checked;
+$("portfolioShowBorders").onchange = event => {
+  photoTimeline.showDayBorders = event.target.checked;
   renderPortfolioStream();
 };
-$("portfolioHideDates").onchange = event => {
-  photoTimeline.hideDates = event.target.checked;
-  if (state.timelineDay && photoTimeline.view === "portfolio")
-    $("detail").classList.toggle("hide-capture-date", photoTimeline.hideDates);
+$("portfolioShowDates").onchange = event => {
+  photoTimeline.showDates = event.target.checked;
   layoutPhotoTimeline();
+};
+$("portfolioShowBigPics").onchange = event => {
+  photoTimeline.showBigPics = event.target.checked;
+  layoutPhotoTimeline(true, portfolioThumbnailAnchor());
 };
 $("timelineView").onchange = () => {
   const t = photoTimeline, position = timelinePosition();
   closeDetail(); closeTimelineBulk();
+  clearTimeout(t.resizeTimer); t.resizeTimer = 0;
+  cancelAnimationFrame(t.layoutFrame); t.layoutFrame = 0;
+  t.pendingRatios.clear();
+  t.portfolioStream = null; t.portfolioDirty = Infinity;
   t.view = $("timelineView").value;
   $("photoTimeline").classList.toggle("portfolio", t.view === "portfolio");
   $("timelineLimitLabel").textContent = "15 per day";
-  t.mounted.forEach(row => row.remove()); t.mounted.clear();
+  t.mounted.forEach(removeThumbTree); t.mounted.clear();
   $("portfolioFillers")?.remove();
   $("portfolioOutlines")?.remove();
   t.days.forEach(day => {
@@ -4679,21 +5731,25 @@ $("timelineOrder").onchange = () => {
 };
 
 async function openTimelinePhoto(day, id, button = null, deck = null){
-  const epoch = photoTimeline.epoch;
+  const t = photoTimeline, epoch = t.epoch, serial = day.serial;
+  const current = () => epoch === t.epoch && serial === day.serial &&
+    state.page === "timeline" && t.days[t.dayIndices.get(day.day)] === day;
   button?.classList.add("loading");
   try {
     if (!day.expanded && !day.details){
-      const data = await ask("timeline-detail", timelineURL({day:day.day, details:1}));
-      if (epoch !== photoTimeline.epoch || state.page !== "timeline") return;
-      day.details = data.days[0]?.items || [];
+      const {data, version} = await ask("timeline-detail", timelineURL({day:day.day, details:1}), true);
+      if (!current()) return;
+      day.details = (data.days[0]?.items || []).map(it => mergePhoto(it, version));
     }
     let photo = day.details?.find(it => it.id === id);
     if (!photo){
-      const data = await ask("timeline-detail", timelineDayURL(day, {photo:id}));
-      if (epoch !== photoTimeline.epoch || state.page !== "timeline") return;
-      photo = data.items?.[0];
-      if (photo){
+      const {data, version} = await ask("timeline-detail", timelineDayURL(day, {photo:id}), true);
+      if (!current()) return;
+      const record = data.items?.[0];
+      if (record){
+        photo = mergePhoto(record, version);
         day.details = (day.details || []).slice(-29); day.details.push(photo);
+        prunePhotos();
       }
     }
     if (photo) openDetail(photo, deck || timelineItems(day), day);
@@ -4703,24 +5759,26 @@ async function openTimelinePhoto(day, id, button = null, deck = null){
 
 function refreshTimelineDay(value){
   const t = photoTimeline;
-  const day = t.days.find(day => day.day === value);
+  const day = t.days[t.dayIndices.get(value)];
   if (!day) return Promise.resolve();
   const epoch = t.epoch;
   const serial = ++day.serial;
   day.refreshing = true;
   if (ctl["timeline-all-" + value]) ctl["timeline-all-" + value].abort();
   day.allTask = null; day.allLoading = false;
-  const task = ask("timeline-day-" + value, timelineURL({day:value})).then(async data => {
+  const task = ask("timeline-day-" + value, timelineURL({day:value}), true).then(async ({data, version}) => {
     if (epoch !== t.epoch || t.updating.get(value) !== task) return;
     if (!Array.isArray(data.days)) throw new Error("Invalid timeline response");
-    const index = t.days.findIndex(day => day.day === value);
-    if (index < 0) return;
+    const index = t.dayIndices.get(value);
+    if (index === undefined) return;
     const position = timelinePosition();
     const row = t.mounted.get(value);
-    if (row){ row.remove(); t.mounted.delete(value); }
-    if (data.days.length)
-      Object.assign(day, prepareTimelineDay(data.days[0], day.expanded), {serial, refreshing:false});
-    else t.days.splice(index, 1);
+    if (row){ removeThumbTree(row); t.mounted.delete(value); }
+    if (data.days.length){
+      Object.assign(day, prepareTimelineDay(data.days[0], day.expanded, version), {serial, refreshing:false});
+      invalidatePortfolioDay(index);
+    } else removeTimelineDay(index);
+    prunePhotos();
     t.dirty.delete(value);
     layoutPhotoTimeline(true, position); timelineStatus();
     if (state.timelineDay === day){
@@ -4769,11 +5827,9 @@ function matchesTimelinePhoto(it){
 }
 
 function refreshTimelinePhoto(it){
-  const t = photoTimeline, value = (it.taken || "").slice(0, 10);
-  const day = t.days.find(day => day.day === value);
+  const t = photoTimeline, value = photoDay(it);
+  const day = t.days[t.dayIndices.get(value)];
   if (!day) return;
-  const cached = day.allById?.get(it.id);
-  if (cached){ cached.mark = it.mark; cached.rating = it.rating; cached.tags = it.tags; }
   day.details = null;
   t.dirty.add(value);
   if (state.page === "timeline") refreshTimelineDay(value);
@@ -4788,10 +5844,14 @@ function showPage(){
   if (state.page !== page){ closeDetail(); closeTimelineBulk(); }
   if (state.page === "timeline" && page !== "timeline"){
     photoTimeline.scrollY = window.scrollY;
+    clearTimeout(photoTimeline.resizeTimer); photoTimeline.resizeTimer = 0;
+    cancelAnimationFrame(photoTimeline.layoutFrame); photoTimeline.layoutFrame = 0;
+    photoTimeline.pendingRatios.clear();
     // Pending thumbnails are dropped while this page is hidden. Remounting
     // queues them again on return instead of leaving half-loaded rows blank.
-    photoTimeline.mounted.forEach(row => row.remove());
+    photoTimeline.mounted.forEach(removeThumbTree);
     photoTimeline.mounted.clear();
+    timelineThumbWindow = null;
     $("portfolioFillers")?.remove();
     $("portfolioOutlines")?.remove();
     photoTimeline.days.forEach(day => { day.details = null; });
@@ -4802,6 +5862,7 @@ function showPage(){
   $("photoTimeline").hidden = !timeline;
   document.querySelector(".wrap").hidden = !statistics || !!state.empty;
   $("archiveEmpty").hidden = !statistics || !state.empty;
+  $("statsLoadStatus").hidden = !statistics || !$("statsError").textContent;
   ["q", "csv", "chips", "tally"].forEach(id => { $(id).hidden = !statistics; });
   ["pageStats", "pageDirectories", "pageTimeline"].forEach((id, i) => {
     if (page === ["statistics", "directories", "timeline"][i]) $(id).setAttribute("aria-current", "page");
@@ -4814,6 +5875,8 @@ function showPage(){
   } else if (timeline){
     state.statsLoaded = false;
     window.scrollTo(0, photoTimeline.scrollY);
+    thumbScrollPosition = scrollY;
+    thumbScrollDirection = 1;
     if (!photoTimeline.started) loadTimelineDays(); else layoutPhotoTimeline(false);
     photoTimeline.dirty.forEach(refreshTimelineDay);
   } else if (!state.statsLoaded) load();
@@ -4838,23 +5901,15 @@ window.addEventListener("popstate", showPage);
 /* Returns the request: the arrows in the photo card wait on it before stepping
    into a page that was not loaded yet. */
 function loadPhotos(offset){
-  return ask("photos", "/api/photos?" + params({offset: offset || 0, limit: state.limit}))
-    .then(d => renderList(d, offset > 0))
-    .catch(e => {
-      // a silent failure here looks like an empty selection, and the cause has
-      // to be hunted blind — so it is said outright
-      if (e.name === "AbortError") return;
-      console.error(e);
-      $("list").innerHTML = '<div class="empty">Could not load the list. ' +
-        'The server may still be busy — check the window it is running in.</div>';
-      $("sheetNote").textContent = "";
-      $("sheetFoot").innerHTML = "";
-    });
+  const query = params().toString();
+  return loadPanel("selection", "/api/photos?" + params({offset: offset || 0, limit: state.limit}),
+    "list", "Could not load the photo list.", ({data, version}) => renderList(data, offset > 0, version, query), true);
 }
 
 function loadStrip(){
-  ask("random", "/api/random?" + params({n: 10}))
-    .then(d => renderStrip(d.items)).catch(quiet);
+  const query = params().toString();
+  return loadPanel("random", "/api/random?" + params({n: 10}),
+    "strip", "Could not load random photos.", ({data, version}) => renderStrip(data.items, version, query), true);
 }
 
 /* ---------- what the scanner is doing ----------
@@ -4888,6 +5943,7 @@ function renderJob(j){
   if (!j || (!running && (String(j.id) === jobDismissed() ||
                           j.now - (j.finished || j.beat) > JOB_KEEP))){
     box.hidden = true;
+    box.className = "job";
     return;
   }
   const pct = j.total ? Math.min(100, Math.floor(100 * j.done / j.total)) : null;
@@ -4927,7 +5983,7 @@ function renderJob(j){
     const b = document.createElement("button");
     b.textContent = "refresh";
     b.title = "Reload the numbers with what the pass has done so far";
-    b.onclick = () => { load(); renderJob(j); };
+    b.onclick = async () => { if (await load() && b.isConnected) renderJob(j); };
     box.appendChild(b);
   }
   if (!running){
@@ -4943,16 +5999,29 @@ function renderJob(j){
   box.hidden = false;
 }
 
-function pollJob(){
-  const again = ms => setTimeout(pollJob, ms);
-  if (document.hidden) return again(5000);      // a background tab asks nothing
-  fetch("/api/job")
-    .then(r => r.json())
-    .then(d => {
-      renderJob(d.job);
-      again(d.job && d.job.state === "running" ? 3000 : 15000);
-    })
-    .catch(() => again(15000));
+async function pollJob(initial = false){
+  if (!initial && document.hidden) return setTimeout(pollJob, 5000);
+  let delay = 15000;
+  try {
+    const {job} = await requestJSON("/api/job");
+    if (job !== null && typeof job?.state !== "string") throw new Error("Invalid scanner status");
+    if (job?.state === "running"){
+      if (initial) holdSelection(job);
+      delay = 3000;
+    }
+    renderJob(job);
+  } catch (e){
+    const box = $("job");
+    if (!box.classList.contains("unavailable")){
+      box.className = "job failed unavailable";
+      box.textContent = "Scanner status unavailable. Retrying…";
+      box.removeAttribute("title");
+      box.hidden = false;
+    }
+  } finally {
+    if (initial) showPage();
+    setTimeout(pollJob, delay);
+  }
 }
 
 /* ---------- a selection that waits for the scanner ----------
@@ -4986,15 +6055,27 @@ function releaseSelection(){
   loadStrip();
 }
 
+let statsRendered = false;
+
+function showStatsError(message){
+  $("statsLoadStatus").hidden = state.page !== "statistics" || !message;
+  $("statsError").textContent = message;
+  measureTop();
+}
+
 function load(){
   if (state.page === "directories") return loadDirectories();
   if (state.page === "timeline") return resetPhotoTimeline();
-  state.loadedAt = state.jobNow;
+  const loadedAt = state.jobNow;
+  const query = params().toString(), countsVersion = photoSelectionVersion;
+  ctl["photo-counts"]?.abort();
+  state.statsLoaded = false;
+  $("statsRetry").disabled = true;
   renderChips();
   $("csv").href = "/api/export?" + params();
   $("pathsCsv").href = "/api/export/paths?" + params();
-  ask("stats", "/api/stats?" + params()).then(d => {
-    state.statsLoaded = true;
+  const statsRequest = ask("stats", "/api/stats?" + query).then(d => {
+    if (d?.empty !== true && !d?.charts) throw new Error("Invalid statistics response");
     state.empty = !!d.empty;
     document.querySelector(".wrap").hidden = state.page !== "statistics" || state.empty;
     $("archiveEmpty").hidden = state.page !== "statistics" || !state.empty;
@@ -5077,8 +6158,8 @@ function load(){
     renderRows("iso", d.charts.iso, "iso", 12);
     renderRows("size", d.charts.size, "size", 12);
     renderRows("dup", d.charts.dup || [], "dup", 4);
-    renderRating(d.charts.rating || []);
-    renderTags(d.charts.tags || []);
+    if (countsVersion === photoSelectionVersion) renderPhotoCounts(d.charts, query);
+    else if (state.page === "statistics") refreshPhotoCounts(query);
     $("dupNote").textContent = d.dupGroups
       ? nf(d.dupGroups) + plural(d.dupGroups, " file", " files") + " duplicated"
       : "none found";
@@ -5089,7 +6170,21 @@ function load(){
         "share a name and a size, so the capture second decides. For a stricter " +
         "answer run scan.py --hash-only and this switches to a content signature.";
     countGroups();
-  }).catch(quiet);
+  }).then(() => {
+    statsRendered = state.statsLoaded = true;
+    state.loadedAt = loadedAt ?? state.loadedAt;
+    $("statsRetry").disabled = false;
+    showStatsError("");
+    return true;
+  }).catch(e => {
+    if (e.name !== "AbortError"){
+      const previous = statsRendered ? " Previous statistics are still shown." : "";
+      if (!statsRendered) $("tally").textContent = "Statistics unavailable";
+      $("statsRetry").disabled = false;
+      showStatsError(requestMessage(e, "Could not load statistics.") + previous);
+    }
+    return false;
+  });
   if (!state.held){
     if (state.view === "folders") loadFolders(); else loadPhotos(0);
     loadStrip();
@@ -5097,7 +6192,9 @@ function load(){
   loadGeo();
   loadTimeline("camera", {box: "tlCamera", note: "tlCameraNote", foot: "tlCameraFoot"});
   loadTimeline("lens", {box: "tlLens", note: "tlLensNote", foot: "tlLensFoot"});
+  return statsRequest;
 }
+$("statsRetry").onclick = load;
 
 /* ---------- groups ---------- */
 document.querySelectorAll(".group-head").forEach(head => {
@@ -5165,14 +6262,8 @@ $("eq").onclick = () => {
 };
 
 /* What the scanner is doing is asked first, so that a pass already running can
-   hold the selection back before it starts loading. A server too old to answer
-   loads everything, as it always did. */
-fetch("/api/job").then(r => r.json()).catch(() => ({}))
-  .then(d => {
-    if (d.job && d.job.state === "running") holdSelection(d.job);
-    showPage();
-    pollJob();
-  });
+   hold the selection back before it starts loading. */
+pollJob(true);
 </script>
 </body>
 </html>

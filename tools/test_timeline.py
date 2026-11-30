@@ -4,13 +4,20 @@
 """Timeline filters and paging over temporary catalogues, with no original photos."""
 
 import hashlib
+import io
+import os
 import sqlite3
+import struct
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from threading import Barrier, Event
 from unittest.mock import patch
+
+from PIL import Image, TiffImagePlugin
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app
@@ -75,6 +82,373 @@ class TimelineTests(unittest.TestCase):
         response = self.client.get(endpoint, query_string=params)
         self.assertEqual(response.status_code, 200, response.data[:200])
         return response.get_json()
+
+    def test_api_errors_use_json_and_preserve_http_status_and_headers(self):
+        good_image = self.path.with_name("good.jpg")
+        bad_image = self.path.with_name("bad.jpg")
+        Image.new("RGB", (32, 32)).save(good_image)
+        bad_image.write_bytes(b"Unsupported image")
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.executemany("UPDATE photos SET path=? WHERE id=?",
+                            [(str(good_image), 1), (str(bad_image), 2)])
+        with patch.object(app, "CACHE_DIR", str(self.path.with_name("thumbs"))):
+            with self.client.get("/api/thumb/1") as supported:
+                self.assertEqual(supported.mimetype, "image/jpeg")
+            with patch.object(app, "raw_preview", return_value=None):
+                unsupported = self.client.get("/api/thumb/2")
+                self.assertTrue(unsupported.cache_control.no_store)
+
+        with patch.object(app, "db", side_effect=RuntimeError("private database detail")):
+            with self.assertLogs(app.app.logger, "ERROR") as log:
+                failure = self.client.get("/api/stats")
+        self.assertIn("private database detail", "\n".join(log.output))
+        self.assertNotIn("private database detail", failure.get_data(as_text=True))
+        method_error = self.client.post("/api/stats")
+        self.assertIn("GET", method_error.headers["Allow"].split(", "))
+        bad_day = self.client.get("/api/timeline/day?day=invalid")
+        cases = [(400, bad_day), (404, self.client.get("/api/missing-route")),
+                 (405, method_error), (415, unsupported), (500, failure)]
+        for status, response in cases:
+            with self.subTest(status=status):
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.content_type, "application/json")
+                data = response.get_json()
+                self.assertIs(data["ok"], False)
+                self.assertTrue(data["error"])
+        self.assertIn("YYYY-MM-DD", bad_day.get_json()["error"])
+        self.assertEqual(self.client.get("/missing-static-file").mimetype, "text/html")
+
+    def thumbnail_source(self):
+        path = self.path.with_name("source.jpg")
+        Image.new("RGB", (180, 90), "red").save(path)
+        self.record_thumbnail_source(path)
+        return path
+
+    def record_thumbnail_source(self, path):
+        source = path.stat()
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.execute("UPDATE photos SET path=?, mtime=?, size=? WHERE id=1",
+                        (str(path), source.st_mtime, source.st_size))
+
+    def mpo_source(self, preview_size=(900, 600), preview_type=0x010002, *, truncated=False):
+        first, second = io.BytesIO(), io.BytesIO()
+        exif = Image.Exif()
+        exif[274] = 6
+        Image.new("RGB", (1600, 1066), "red").save(first, "JPEG", exif=exif)
+        Image.new("RGB", preview_size, "green").save(second, "JPEG")
+        primary, preview = first.getvalue(), second.getvalue()
+        if truncated:
+            preview = preview[:-40]
+        index = TiffImagePlugin.ImageFileDirectory_v2()
+        index[0xB000] = b"0100"
+        index[0xB001] = 2
+        index[0xB002] = bytes(32)
+        # Insert an MPF APP2 segment after SOI. MP entry offsets are relative
+        # to the TIFF header at byte 10 of the resulting file.
+        second_start = len(primary) + 16 + len(index.tobytes(8))
+        index[0xB002] = struct.pack("<IIIHHIIIHH", 0x030000, second_start, 0, 0, 0,
+                                    preview_type, len(preview), second_start - 10, 0, 0)
+        payload = b"MPF\0II\x2a\0\x08\0\0\0" + index.tobytes(8)
+        path = self.path.with_name("multi-picture.jpg")
+        path.write_bytes(primary[:2] + b"\xff\xe2" + struct.pack(">H", len(payload) + 2)
+                         + payload + primary[2:] + preview)
+        return path
+
+    def test_small_thumbnail_uses_the_embedded_jpeg_with_primary_orientation(self):
+        cache_dir = self.path.with_name("thumbs")
+        path = self.mpo_source(preview_size=(816, 540))
+        self.record_thumbnail_source(path)
+        with patch.object(app, "CACHE_DIR", str(cache_dir)), \
+                patch.object(app, "raw_preview", side_effect=AssertionError("Consulted RAW")):
+            with self.client.get("/api/thumb/1?s=200") as result:
+                self.assertEqual(result.status_code, 200)
+                with Image.open(io.BytesIO(result.data)) as image:
+                    self.assertEqual(image.size, (133, 200))
+                    red, green, blue = image.getpixel((50, 50))
+                    self.assertGreater(green, max(red, blue))
+        # Some previews have already been rotated and omit EXIF orientation.
+        path = self.mpo_source(preview_size=(600, 900))
+        with Image.open(io.BytesIO(app.render_thumbnail(path, 200))) as image:
+            self.assertEqual(image.size, (133, 200))
+            self.assertGreater(image.getpixel((50, 50))[1], 100)
+
+    def test_thumbnail_uses_primary_for_large_size_or_unsuitable_embedded_image(self):
+        for desc, options, size in (
+                ("detail", {}, 1400),
+                ("too small", {"preview_size": (180, 120)}, 200),
+                ("cropped", {"preview_size": (850, 600)}, 200),
+                ("alternate view", {"preview_type": 0x020002}, 200),
+                ("truncated", {"truncated": True}, 200)):
+            with self.subTest(desc=desc):
+                path = self.mpo_source(**options)
+                with Image.open(io.BytesIO(app.render_thumbnail(path, size))) as image:
+                    self.assertEqual(max(image.size), size)
+                    self.assertLess(image.width, image.height)
+                    red, green, blue = image.getpixel((50, 50))
+                    self.assertGreater(red, max(green, blue))
+
+    def test_exif_thumbnail_is_used_only_when_large_enough_and_intact(self):
+        embedded = io.BytesIO()
+        Image.new("RGB", (320, 240), "green").save(embedded, "JPEG")
+        preview = embedded.getvalue()
+        path = self.path.with_name("inline-exif.jpg")
+        primary_ifd = struct.pack("<HHHIII", 1, 274, 3, 1, 6, 26)
+        header = b"Exif\0\0II\x2a\0\x08\0\0\0"
+        for size, offset, green in ((200, 56, True), (800, 56, False), (200, 65535, False)):
+            with self.subTest(size=size, offset=offset):
+                thumbnail_ifd = struct.pack("<HHHIIHHIII", 2, 513, 4, 1, offset,
+                                            514, 4, 1, len(preview), 0)
+                Image.new("RGB", (1600, 1200), "red").save(
+                    path, "JPEG", exif=header + primary_ifd + thumbnail_ifd + preview)
+                with Image.open(io.BytesIO(app.render_thumbnail(path, size))) as result:
+                    self.assertEqual(result.size, (size * 3 // 4, size))
+                    red, actual_green, _ = result.getpixel((50, 50))
+                    self.assertEqual(actual_green > red, green)
+
+    def test_one_volume_serializes_cache_misses_and_serves_hits_during_generation(self):
+        first = self.thumbnail_source()
+        second = first.with_name("second.jpg")
+        Image.new("RGB", (180, 90), "blue").save(second)
+        stat = second.stat()
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.execute("UPDATE photos SET path=?, mtime=?, size=? WHERE id=2",
+                        (str(second), stat.st_mtime, stat.st_size))
+        started, release, attempted, other_decoded = (Event() for _ in range(4))
+        actual_render = app.render_thumbnail
+
+        def render(path, size):
+            if Path(path) == first:
+                started.set()
+                self.assertTrue(release.wait(5))
+            else:
+                other_decoded.set()
+            return actual_render(path, size)
+
+        def read(pid, size, arrival=None):
+            if arrival is not None:
+                arrival.set()
+            with app.app.test_client().get(f"/api/thumb/{pid}?s={size}") as response:
+                return response.status_code
+
+        with patch.object(app, "CACHE_DIR", str(self.path.with_name("thumbs"))):
+            self.assertEqual(read(2, 64), 200)
+            with patch.object(app, "render_thumbnail", side_effect=render), \
+                    ThreadPoolExecutor(max_workers=3) as pool:
+                first_result = pool.submit(read, 1, 100)
+                try:
+                    self.assertTrue(started.wait(5))
+                    second_result = pool.submit(read, 2, 100, attempted)
+                    self.assertTrue(attempted.wait(5))
+                    self.assertEqual(pool.submit(read, 2, 64).result(timeout=2), 200)
+                    self.assertFalse(other_decoded.is_set())
+                finally:
+                    release.set()
+                self.assertEqual(first_result.result(), 200)
+                self.assertEqual(second_result.result(), 200)
+                self.assertTrue(other_decoded.is_set())
+
+    def test_thumbnail_version_and_http_cache_policy(self):
+        self.thumbnail_source()
+        query = {"day": "2020-01-01", "rating_mode": "all", "unrated": 1, "seed": "thumb-cache"}
+        responses = (self.get("/api/photos", **query)["items"],
+                     self.get("/api/random", n=30, **query)["items"],
+                     self.get("/api/timeline/photos", photo_limit=30, **query)["days"][0]["items"],
+                     self.get("/api/timeline/photos", details=1, photo_limit=30, **query)["days"][0]["items"],
+                     self.get("/api/timeline/day", **query)["items"],
+                     self.get("/api/timeline/day", photo=1, **query)["items"])
+        records = [next(row for row in items if row["id"] == 1) for items in responses]
+        version = records[0]["thumb_version"]
+        self.assertRegex(version, r"^[a-f0-9]{32}$")
+        self.assertTrue(all(record["thumb_version"] == version for record in records))
+        self.assertTrue(all("mtime" not in record and not any(key.startswith("_thumb_") for key in record)
+                            for record in records))
+        for light in (records[2], records[4]):
+            self.assertNotIn("path", light)
+            self.assertNotIn("size", light)
+
+        url = f"/api/thumb/1?s=100&v={version}"
+        cache_dir = self.path.with_name("thumbs")
+        with patch.object(app, "CACHE_DIR", str(cache_dir)):
+            with self.client.get(url) as fresh:
+                self.assertEqual(fresh.status_code, 200)
+                self.assertEqual(fresh.mimetype, "image/jpeg")
+                self.assertTrue(fresh.cache_control.private)
+                self.assertEqual(fresh.cache_control.max_age, 31536000)
+                self.assertIn("immutable", fresh.cache_control)
+                self.assertNotIn("Last-Modified", fresh.headers)
+                etag, jpeg = fresh.headers["ETag"], fresh.data
+            with patch.object(app, "render_thumbnail", side_effect=AssertionError("Re-rendered disk cache")):
+                with self.client.get(url) as cached:
+                    self.assertEqual((cached.headers["ETag"], cached.data), (etag, jpeg))
+                with self.client.get(url, headers={"If-None-Match": f"W/{etag}"}) as unchanged:
+                    self.assertEqual((unchanged.status_code, unchanged.data, unchanged.headers["ETag"]), (304, b"", etag))
+                    self.assertIn("immutable", unchanged.cache_control)
+                with self.client.get(url, headers={"Range": "bytes=0-1"}) as partial:
+                    self.assertEqual((partial.status_code, partial.data), (206, b"\xff\xd8"))
+                for legacy in ("/api/thumb/1?s=100", "/api/thumb/1?s=100&v=stale"):
+                    with self.client.get(legacy, headers={"If-None-Match": etag}) as response:
+                        self.assertEqual(response.status_code, 304)
+                        self.assertTrue(response.cache_control.private and response.cache_control.no_cache)
+                        self.assertNotIn("immutable", response.cache_control)
+            next(cache_dir.rglob("*.jpg")).unlink()
+            with self.client.get(url) as regenerated:
+                self.assertEqual((regenerated.headers["ETag"], regenerated.data), (etag, jpeg))
+
+    def test_thumbnail_replacement_revalidates_until_catalogue_refresh(self):
+        path = self.thumbnail_source()
+
+        def current_version():
+            return self.get("/api/timeline/day", day="2020-01-01", photo=1)["items"][0]["thumb_version"]
+
+        old_version = current_version()
+        url = f"/api/thumb/1?s=120&v={old_version}"
+        with patch.object(app, "CACHE_DIR", str(self.path.with_name("thumbs"))):
+            with self.client.get(url) as before:
+                old_etag, old_data = before.headers["ETag"], before.data
+            previous = path.stat()
+            Image.new("RGB", (105, 905), "blue").save(path)
+            os.utime(path, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+            self.assertNotEqual(path.stat().st_size, previous.st_size)
+            with self.client.get(url, headers={"If-None-Match": old_etag}) as changed:
+                self.assertEqual(changed.status_code, 200)
+                self.assertTrue(changed.cache_control.no_cache)
+                self.assertNotIn("immutable", changed.cache_control)
+                self.assertNotEqual(changed.data, old_data)
+                new_etag = changed.headers["ETag"]
+            self.assertEqual(current_version(), old_version)
+            self.record_thumbnail_source(path)
+            new_version = current_version()
+            self.assertNotEqual(new_version, old_version)
+            with closing(sqlite3.connect(self.path)) as con, con:
+                con.execute("UPDATE photos SET mark='5', comment='Edited' WHERE id=1")
+                con.execute("INSERT OR IGNORE INTO photo_tags VALUES (1, 'cache')")
+            self.assertEqual(current_version(), new_version)
+            new_url = f"/api/thumb/1?s=120&v={new_version}"
+            with self.client.get(new_url) as changed:
+                self.assertIn("immutable", changed.cache_control)
+                self.assertEqual(changed.headers["ETag"], new_etag)
+            path.unlink()
+            with self.client.get(new_url, headers={"If-None-Match": new_etag}) as missing:
+                self.assertEqual(missing.status_code, 404)
+                self.assertTrue(missing.cache_control.no_store)
+
+    def test_legacy_thumbnail_promotes_a_complete_current_preview(self):
+        path = self.thumbnail_source()
+        source = path.stat()
+        version = app.thumb_version(str(path), source.st_mtime, source.st_size)
+        cache_dir = self.path.with_name("thumbs")
+        key = hashlib.md5(f"{path}|{source.st_mtime}|120".encode()).hexdigest()
+        legacy = cache_dir / key[:2] / (key + ".jpg")
+        legacy.parent.mkdir(parents=True)
+        Image.new("RGB", (120, 60), "red").save(legacy)
+        data = legacy.read_bytes()
+        recent = app.thumb_source_change_ns(str(path), source) + 2_000_000_000
+        os.utime(legacy, ns=(recent, recent))
+
+        with patch.object(app, "CACHE_DIR", str(cache_dir)), \
+                patch.object(app, "render_thumbnail", side_effect=AssertionError("Decoded the original")):
+            with self.client.get(f"/api/thumb/1?s=120&v={version}") as migrated:
+                self.assertEqual((migrated.status_code, migrated.data), (200, data))
+                self.assertIn("immutable", migrated.cache_control)
+                etag = migrated.headers["ETag"]
+            legacy.unlink()
+            with self.client.get(f"/api/thumb/1?s=120&v={version}",
+                                 headers={"If-None-Match": etag}) as cached:
+                self.assertEqual(cached.status_code, 304)
+
+    def test_legacy_thumbnail_regenerates_if_incomplete_or_source_changed(self):
+        path = self.thumbnail_source()
+        original = path.stat()
+        old_mtime = original.st_mtime_ns - 60_000_000_000
+        os.utime(path, ns=(original.st_atime_ns, old_mtime))
+        Image.new("RGB", (105, 905), "blue").save(path)
+        os.utime(path, ns=(original.st_atime_ns, old_mtime))
+        self.record_thumbnail_source(path)
+        source = path.stat()
+        changed = app.thumb_source_change_ns(str(path), source)
+        cache_dir = self.path.with_name("thumbs")
+        with patch.object(app, "CACHE_DIR", str(cache_dir)):
+            for size, stale in ((120, True), (100, False)):
+                with self.subTest(stale=stale):
+                    key = hashlib.md5(f"{path}|{source.st_mtime}|{size}".encode()).hexdigest()
+                    legacy = cache_dir / key[:2] / (key + ".jpg")
+                    legacy.parent.mkdir(parents=True, exist_ok=True)
+                    Image.new("RGB", (size, size // 2), "red").save(legacy)
+                    if not stale:
+                        legacy.write_bytes(legacy.read_bytes()[:-30])
+                    stamp = changed + (-1 if stale else 1) * 2_000_000_000
+                    os.utime(legacy, ns=(stamp, stamp))
+                    with self.client.get(f"/api/thumb/1?s={size}") as regenerated:
+                        self.assertEqual(regenerated.status_code, 200)
+                        with Image.open(io.BytesIO(regenerated.data)) as image:
+                            self.assertEqual(max(image.size), size)
+                            self.assertLess(image.width, image.height)
+
+    def test_thumbnail_generation_during_source_change_retries(self):
+        path = self.thumbnail_source()
+        render = app.render_thumbnail
+        cache_dir = self.path.with_name("thumbs")
+        replaced = False
+
+        def replace_after_render(path_name, size):
+            nonlocal replaced
+            data = render(path_name, size)
+            if not replaced:
+                Image.new("RGB", (100, 500), "blue").save(path)
+                replaced = True
+            return data
+
+        with patch.object(app, "CACHE_DIR", str(cache_dir)), patch.object(app, "render_thumbnail", side_effect=replace_after_render) as generator:
+            with self.client.get("/api/thumb/1?s=120") as response:
+                self.assertEqual(response.status_code, 200)
+                with Image.open(io.BytesIO(response.data)) as image:
+                    self.assertEqual(image.size, (24, 120))
+        self.assertEqual(generator.call_count, 2)
+        self.assertEqual(len(list(cache_dir.rglob("*.jpg"))), 1)
+
+    def test_concurrent_thumbnail_writes_publish_one_complete_file(self):
+        self.thumbnail_source()
+        cache_dir = self.path.with_name("thumbs")
+        workers = 6
+        barrier = Barrier(workers, timeout=10)
+        render = app.render_thumbnail
+
+        def get_thumbnail(_):
+            barrier.wait()
+            with app.app.test_client().get("/api/thumb/1?s=100") as response:
+                self.assertEqual(response.status_code, 200)
+                with Image.open(io.BytesIO(response.data)) as image:
+                    self.assertEqual(image.size, (100, 50))
+                    image.load()
+                return response.headers["ETag"], response.data
+
+        with patch.object(app, "CACHE_DIR", str(cache_dir)), patch.object(app, "render_thumbnail", wraps=render) as generate:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                self.assertEqual(len(set(pool.map(get_thumbnail, range(workers)))), 1)
+        self.assertEqual(generate.call_count, 1)
+        self.assertEqual(len(list(cache_dir.rglob("*.jpg"))), 1)
+        self.assertEqual(list(cache_dir.rglob("*.tmp")), [])
+        self.assertEqual(self.client.get("/api/export").mimetype, "text/csv")
+
+    def test_thumbnail_retries_reading_a_briefly_locked_preview(self):
+        self.thumbnail_source()
+        actual_send_file = app.send_file
+        attempts = 0
+
+        def send_file(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise PermissionError("Sharing violation")
+            return actual_send_file(*args, **kwargs)
+
+        with patch.object(app, "CACHE_DIR", str(self.path.with_name("thumbs"))), \
+                patch.object(app, "send_file", side_effect=send_file), \
+                patch.object(app, "render_thumbnail", wraps=app.render_thumbnail) as generate:
+            with self.client.get("/api/thumb/1?s=100") as response:
+                self.assertEqual(response.status_code, 200)
+        self.assertEqual(attempts, 2)
+        self.assertEqual(generate.call_count, 1)
 
     def expected(self, day, mode, unrated, selected, seed):
         allowed = {"all": {"great", "5", "4", "3", "2", "1", "bad"},
@@ -361,7 +735,8 @@ class TimelineTests(unittest.TestCase):
     def test_thumbnail_metadata_in_highlights_and_day_pages(self):
         with closing(sqlite3.connect(self.path)) as con, con:
             con.execute("UPDATE photos SET camera=?, lens=?, focal=50, fnumber=2.8, iso=800, width=4000, height=6000, "
-                        "shutter='1/125', comment=?, color_hex='#135a7c', sharp_center=55, sharp_edge=12 WHERE id=1",
+                        "taken='2020-01-01 12:34:56', date_src='file', shutter='1/125', comment=?, "
+                        "color_hex='#135a7c', sharp_center=55, sharp_edge=12 WHERE id=1",
                         ("Camera <model>", "Lens '50' & 85", "Заметка <b> & \"text\""))
             con.execute("UPDATE photos SET sharp_center=54.9, sharp_edge=23 WHERE id=2")
             con.execute("UPDATE photos SET sharp_center=60 WHERE id=9")
@@ -372,6 +747,7 @@ class TimelineTests(unittest.TestCase):
         for records in (highlights, page):
             record = next(record for record in records if record["id"] == 1)
             self.assertEqual((record["width"], record["height"]), (4000, 6000))
+            self.assertEqual((record["taken"], record["date_src"]), ("2020-01-01 12:34:56", "file"))
             self.assertEqual({key: record[key] for key in ("camera", "lens", "focal", "fnumber", "iso", "shutter", "tags", "comment")},
                              {"camera": "Camera <model>", "lens": "Lens '50' & 85", "focal": 50,
                               "fnumber": 2.8, "iso": 800, "shutter": "1/125", "tags": "море,тест",
@@ -414,9 +790,11 @@ class TimelineTests(unittest.TestCase):
         repeated = self.get(endpoint, **query, add_tag="bulk")
         self.assertEqual(repeated["changed"], 0)
         response = self.client.post(endpoint, query_string=query,
-                                    data={"add_tag": "bulk", "revision": repeated["revision"]})
+                                    data={"add_tag": "bulk", "revision": repeated["revision"], "cached_photos": "*"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json["revision"], repeated["revision"])
+        self.assertEqual({row["id"] for row in response.json["updated_tags"]}, expected)
+        self.assertTrue(all("bulk" in row["tags"].split(",") for row in response.json["updated_tags"]))
 
     def test_bulk_tags_use_rating_unrated_and_every_extra_filter(self):
         endpoint = "/api/timeline/day/tags"
@@ -469,12 +847,19 @@ class TimelineTests(unittest.TestCase):
         expected_deleted = {(pid, tag) for pid, tag in before if pid in targets and tag in normal}
         self.assertEqual(preview["changed"], len(targets))
         self.assertEqual(preview["removals"], len(expected_deleted))
+        cached = {min(targets), *(pid for pid, _ in extras), excluded, 2001}
         response = self.client.post(endpoint, query_string={**query, "limit": 15},
-                                    data={"remove_tag": chosen, "revision": preview["revision"]})
+                                    data={"remove_tag": chosen, "revision": preview["revision"],
+                                          "cached_photos": ",".join(map(str, cached))})
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.json["removals"], len(expected_deleted))
+        retained = before - expected_deleted
+        self.assertEqual({row["id"]: row["tags"] for row in response.json["updated_tags"]}, {
+            pid: ",".join(sorted(tag for photo_id, tag in retained if photo_id == pid)) or None
+            for pid in cached & targets
+        })
         with closing(sqlite3.connect(self.path)) as con:
-            self.assertEqual(set(con.execute("SELECT photo_id,tag FROM photo_tags")), before - expected_deleted)
+            self.assertEqual(set(con.execute("SELECT photo_id,tag FROM photo_tags")), retained)
         # All matching kids photos disappeared only after both kids and море
         # had been removed; unrelated tags on those same photos survived.
         self.assertEqual(self.get("/api/timeline/photos", **query)["days"], [])

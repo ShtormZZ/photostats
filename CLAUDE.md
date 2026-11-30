@@ -125,34 +125,41 @@ metadata checks correlated too, to retain date-ordered scans for broad ranges.
 Analyse day always opens the whole date in Statistics. Run
 `tools/test_timeline.py` and `tools/timeline_browser_test.py` for changes here.
 Portfolio is an alternate Timeline view, with one continuous photo mosaic.
-Dates are ordinary-size, noninteractive time tiles. Day areas have outlines in
-the gutters. No day headers, day action buttons or Show all are mounted in
-Portfolio. Its client sort groups great, five stars and every other rating
-separately, then `(taken, id)`. Pack on a grid of integer cells and convert
-to pixel positions with gutters after packing. Use the normal Timeline tile
+Show dates adds ordinary-size, noninteractive time tiles. Show day borders
+draws outlines in the gutters. Show big pics enables large tiles. All three
+options start off. The default square grid fills each row across day boundaries
+and shows rating badges. No day headers, day action buttons or Show all are mounted in
+Portfolio. Its client sorts each day by `(taken, id)` regardless of rating.
+Pack on a grid of integer cells and convert to pixel positions with gutters
+after packing. Use the normal Timeline tile
 size to choose the nearest whole column count (at least four), then size
 the squares to fill the stage width with the standard gutters.
-Ordinary tiles take one cell. Great/five-star tiles take 3×4
+Ordinary tiles take one cell. With Show big pics, great/five-star tiles take 3×4
 cells for portraits, 4×2 for horizontal photos at 16:9 or wider, and 4×3
 otherwise. A very sharp centre with soft or very soft edges takes 4×4 and
 requires both Statistics measurements. Use the rotated thumbnail's aspect
 ratio when available. All images use a centred crop. Only great and
-five-star photos show captions. Pack each day's photos in stream
-order and keep its date and photos connected through shared sides across a
-normal gutter. An ordinary strip can join the rest of its day anywhere along
+five-star photos show captions. Keep ordinary tiles in stream order and keep
+each day's date and photos connected through shared sides across a normal
+gutter. Try moving large tiles left within their starting row, grouping equal
+sizes side by side and filling the remaining space on the right with ordinary
+tiles. A preceding ordinary strip from the same day can move to the right
+of a large block when its new footprint is free below the starting row.
+Keep photo indices in capture order for card navigation. An ordinary strip can join the rest of its day anywhere along
 its edge. Place its photos left to right. Date tiles follow the selected day
 order. Tiles of one day can extend below another day's date. Try compact and
 full-width placements for short days, and consider shifting a connected strip
 right if it opens space in the last row. Score two neighboring short days
 together. Minimize height, then empty cells above the last row, then the
-largest side-connected empty area above that row. Repack below the previous
+largest side-connected empty area above that row. Prefer more adjacent
+equal-size large tiles when density ties. Repack below the previous
 days if existing tiles prevent a connected region. When the resulting mosaic
 has interior gaps, also try both ends of each opening using the individual
 footprints of the date and first photo. Ordinary photos may fill both sides of
-a tall obstacle if the completed day connects around it. Compare the two completed mosaics
+a tall obstacle if the completed day connects around it. Compare the completed mosaics
 by the same criteria and keep the original on a tie. Keep ordinary tiles
 at their standard size. Overlay captions on the bottom of the image.
-With Hide dates, pack photos without date tiles. If the layout has interior
+With Show big pics on and Show dates off, pack photos without date tiles. If the layout has interior
 gaps, also try corner adjacency and a wider search of two neighboring short
 days. Keep each day connected and prefer side connections on a density tie.
 Trace each day's outline along its gutter edges, cancelling shared edges within

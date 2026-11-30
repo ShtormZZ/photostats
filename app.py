@@ -22,17 +22,21 @@ import ipaddress
 import os
 import secrets
 import sqlite3
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
 import webbrowser
-from contextlib import closing
-from hashlib import md5
+from collections import OrderedDict
+from contextlib import closing, contextmanager, nullcontext
+from hashlib import blake2s, md5
 
 from flask import (Flask, Response, abort, g, jsonify, request, send_file,
                    send_from_directory)
+from werkzeug.exceptions import HTTPException
 from werkzeug.serving import WSGIRequestHandler
 
 import db_schema
@@ -75,6 +79,9 @@ def resolve_web_dir():
 
 WEB_DIR = resolve_web_dir()
 CACHE_DIR = os.path.join(APP_DIR, "cache", "thumbs")
+THUMB_RECIPE_VERSION = 1
+THUMB_IMMUTABLE_AGE = 365 * 24 * 60 * 60
+thumbnail_reads = {}
 NONE_KEY = "__none__"
 NONE_LABEL = "not specified"
 
@@ -91,6 +98,19 @@ MIN_YEAR = 1990
 # was not, the interface is open to the local network, and the file actions
 # below are switched off for everyone — see files_here().
 LOOPBACK_ONLY = True
+
+
+@app.errorhandler(HTTPException)
+def api_http_error(error):
+    if not request.path.startswith("/api/"):
+        return error
+    response = error.get_response()
+    message = error.name if response.status_code >= 500 else error.description
+    response.set_data(app.json.dumps({"ok": False, "error": message}))
+    response.mimetype = "application/json"
+    if request.endpoint == "api_thumb":
+        response.cache_control.no_store = True
+    return response
 
 
 def is_loopback(addr):
@@ -220,24 +240,26 @@ FOCUS_RATIO = 0.5
 # and those two answers must not drift apart. Only the per-request cache is here.
 
 
-def sig_ready():
-    """Is every file signed? Worked out once per request."""
-    if not hasattr(g, "sig_ready"):
-        with closing(db()) as con, con:
-            g.sig_ready = dupkey.sigs_complete(con, visible_only=True)
-    return g.sig_ready
+def sig_ready(con=None):
+    """Check once per request, using the caller's snapshot when supplied."""
+    cached = g.get("sig_ready")
+    if cached is None or cached[0] is not con:
+        with (closing(db()) if con is None else nullcontext(con)) as reader:
+            cached = con, dupkey.sigs_complete(reader, visible_only=True)
+        g.sig_ready = cached
+    return cached[1]
 
 
 def name_key(alias=""):
     return dupkey.name_key(alias)
 
 
-def dup_key(alias=""):
-    return dupkey.dup_key(alias, sig_ready())
+def dup_key(alias="", *, con=None):
+    return dupkey.dup_key(alias, sig_ready(con))
 
 
-def dup_exists():
-    k = dup_key()
+def dup_exists(con=None):
+    k = dup_key(con=con)
     return (f"{k} IN (SELECT {k} FROM visible_photos AS photos "
             "GROUP BY 1 HAVING COUNT(*) > 1)")
 
@@ -383,6 +405,78 @@ def db():
     return con
 
 
+def catalogue_fingerprint(path):
+    if path:
+        try:
+            info = os.stat(path)
+        except OSError:
+            return None
+        if info.st_ino:
+            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+    return None
+
+
+@contextmanager
+def read_snapshot():
+    """Read the cache revision and the data in the same SQLite transaction."""
+    original_file = catalogue_fingerprint(DB_PATH)
+    with closing(db()) as con:
+        con.execute("BEGIN")
+        try:
+            revision, = con.execute("SELECT revision FROM db_state WHERE id = 1").fetchone()
+            path = next(row[2] for row in con.execute("PRAGMA database_list") if row[1] == "main")
+            # A replacement during open or an unidentified file makes cache reuse unsafe.
+            cache_key = ((os.path.normcase(path), original_file, revision)
+                         if original_file is not None and original_file == catalogue_fingerprint(path)
+                         else None)
+            yield con, revision, cache_key
+        finally:
+            con.rollback()
+
+
+class LruCache:
+    def __init__(self, maxsize):
+        self.maxsize = maxsize
+        self.entries = OrderedDict()
+        self.lock = threading.Lock()
+
+    def get(self, key):
+        with self.lock:
+            value = self.entries.get(key)
+            if value is not None:
+                self.entries.move_to_end(key)
+            return value
+
+    def put(self, key, value):
+        if key is None:
+            return
+        with self.lock:
+            self.entries[key] = value
+            self.entries.move_to_end(key)
+            if len(self.entries) > self.maxsize:
+                self.entries.popitem(last=False)
+
+    def clear(self):
+        with self.lock:
+            self.entries.clear()
+
+
+STATS_CACHE = LruCache(64)
+CATALOGUE_CACHE = LruCache(12)
+
+
+def catalogue_count(con, snapshot_key, *, with_geo=False):
+    key = (snapshot_key, "with_geo" if with_geo else "all_photos") if snapshot_key else None
+    count = CATALOGUE_CACHE.get(key)
+    if count is None:
+        sql = "SELECT COUNT(*) FROM visible_photos AS photos"
+        if with_geo:
+            sql += " WHERE lat IS NOT NULL"
+        count, = con.execute(sql).fetchone()
+        CATALOGUE_CACHE.put(key, count)
+    return count
+
+
 SIMPLE_FILTERS = {
     "year": "year", "ym": "ym", "month": "month", "hour": "hour",
     "brand": "brand", "camera": "camera", "lens": "lens", "ext": "ext",
@@ -406,7 +500,7 @@ def day_bounds(value):
     return value, following
 
 
-def build_where(skip=None):
+def build_where(skip=None, *, con=None):
     """Assembles the WHERE from the active filters. skip is the dimension (or
     several) left out, so that a chart does not truncate itself."""
     skips = set()
@@ -464,7 +558,7 @@ def build_where(skip=None):
         vals = request.args.getlist(key)
         if not vals or key in skips:
             continue
-        guard, opts = derived_opts(key)
+        guard, opts = derived_opts(key, con)
         conds = [dict(opts)[v] for v in vals if v in dict(opts)]
         if conds:
             joined = " OR ".join(f"({c})" for c in conds)
@@ -528,20 +622,19 @@ def build_where(skip=None):
     return ("WHERE " + " AND ".join(clauses) if clauses else ""), params
 
 
-def counts(col, skip, labeller=None, order="cnt", limit=None):
-    where, params = build_where(skip=skip)
+def counts(con, col, skip, labeller=None, order="cnt", limit=None):
+    where, params = build_where(skip=skip, con=con)
     sql = (f"SELECT {col} AS k, COUNT(*) AS cnt FROM visible_photos AS photos {where} "
            f"GROUP BY {col} ORDER BY " +
            ("cnt DESC" if order == "cnt" else f"{col} ASC"))
     if limit:
         sql += f" LIMIT {int(limit)}"
     out = []
-    with closing(db()) as con, con:
-        for r in con.execute(sql, params):
-            k = r["k"]
-            key = NONE_KEY if k is None else str(k)
-            label = NONE_LABEL if k is None else (labeller(k) if labeller else str(k))
-            out.append({"k": key, "l": label, "v": r["cnt"]})
+    for r in con.execute(sql, params):
+        k = r["k"]
+        key = NONE_KEY if k is None else str(k)
+        label = NONE_LABEL if k is None else (labeller(k) if labeller else str(k))
+        out.append({"k": key, "l": label, "v": r["cnt"]})
     return out
 
 
@@ -550,7 +643,7 @@ def counts(col, skip, labeller=None, order="cnt", limit=None):
 # --------------------------------------------------------------------------
 
 
-def rating_counts():
+def rating_counts(con):
     """Best first, and only what carries a rating.
 
     The unrated are left out of the panel. In any archive they are most of it,
@@ -559,7 +652,7 @@ def rating_counts():
     there to show. The selection is still there for anyone who wants it —
     `rating=__none__` asks for it.
     """
-    items = [it for it in counts(rating_key(), skip="rating",
+    items = [it for it in counts(con, rating_key(), skip="rating",
                                  labeller=rating_label)
              if it["k"] != NONE_KEY]
     rank = {k: i for i, k in enumerate(RATING_ORDER)}
@@ -567,7 +660,7 @@ def rating_counts():
     return items
 
 
-def tag_counts():
+def tag_counts(con):
     """The tags panel: how many photos of the selection carry each tag.
 
     The only count in the program that is not a GROUP BY over `photos`: one photo
@@ -576,28 +669,25 @@ def tag_counts():
     the bulk of an archive being tagged, and a bar for them leaves every real tag
     too short to compare. `tag=__none__` still selects them.
     """
-    where, params = build_where(skip="tag")
+    where, params = build_where(skip="tag", con=con)
     # Hidden RAW annotations stay on their files, but must not enter either
     # filtered counts or the unfiltered tag vocabulary.
     counted = (f"SELECT t.tag AS k, COUNT(*) AS cnt FROM photo_tags t"
                f" JOIN visible_photos AS photos ON photos.id = t.photo_id {where}")
-    with closing(db()) as con, con:
-        rows = con.execute(f"{counted} GROUP BY k ORDER BY cnt DESC, k",
-                           params).fetchall()
+    rows = con.execute(f"{counted} GROUP BY k ORDER BY cnt DESC, k", params).fetchall()
     return [{"k": r["k"], "l": r["k"], "v": r["cnt"]} for r in rows]
 
 
-def bucket_counts(key):
+def bucket_counts(con, key):
     """Sorts values into ranges in one query, without pulling the rows out."""
     col = range_col(key)
     buckets = RANGE_DIMS[key][1]
     case = " ".join([f"WHEN {col} IS NULL THEN '{NONE_KEY}'"] +
                     [f"WHEN {col} < {hi} THEN '{lo}-{hi}'" for lo, hi, _ in buckets])
     expr = f"CASE {case} ELSE '{NONE_KEY}' END"
-    where, params = build_where(skip=key)
-    with closing(db()) as con, con:
-        got = dict(con.execute(f"SELECT {expr} AS k, COUNT(*) FROM visible_photos AS photos {where} "
-                               f"GROUP BY k", params).fetchall())
+    where, params = build_where(skip=key, con=con)
+    got = dict(con.execute(f"SELECT {expr} AS k, COUNT(*) FROM visible_photos AS photos {where} "
+                           f"GROUP BY k", params).fetchall())
     out = [{"k": f"{lo}-{hi}", "l": lab, "v": got.get(f"{lo}-{hi}", 0)}
            for lo, hi, lab in buckets]
     out = [b for b in out if b["v"]]
@@ -606,23 +696,28 @@ def bucket_counts(key):
     return out
 
 
-def derived_opts(key):
+def derived_opts(key, con=None):
     """The duplicate rule depends on whether signatures have been computed, so it
     is assembled per request rather than once at startup."""
     if key == "dup":
-        exists = dup_exists()
+        exists = dup_exists(con)
         return "filename", [("has duplicates", exists), ("no duplicates", "NOT " + exists)]
     return DERIVED_DIMS[key]
 
 
-def derived_counts(key):
-    guard, opts = derived_opts(key)
-    case = " ".join(f"WHEN {cond} THEN '{name}'" for name, cond in opts)
-    expr = f"CASE WHEN {guard} IS NULL THEN NULL {case} END"
-    where, params = build_where(skip=key)
-    with closing(db()) as con, con:
-        got = dict(con.execute(f"SELECT {expr} AS k, COUNT(*) FROM visible_photos AS photos {where} "
-                               f"GROUP BY k", params).fetchall())
+def derived_counts(con, key):
+    guard, opts = derived_opts(key, con)
+    if key == "dup":
+        # One membership test also preserves NULL when the duplicate key is unknown.
+        (duplicate_label, has_duplicates), (unique_label, _) = opts
+        expr = (f"CASE WHEN {guard} IS NOT NULL THEN CASE ({has_duplicates}) "
+                f"WHEN 1 THEN '{duplicate_label}' WHEN 0 THEN '{unique_label}' END END")
+    else:
+        case = " ".join(f"WHEN {cond} THEN '{name}'" for name, cond in opts)
+        expr = f"CASE WHEN {guard} IS NULL THEN NULL {case} END"
+    where, params = build_where(skip=key, con=con)
+    got = dict(con.execute(f"SELECT {expr} AS k, COUNT(*) FROM visible_photos AS photos {where} "
+                           f"GROUP BY k", params).fetchall())
     got.pop(None, None)
     return [{"k": n, "l": n, "v": got[n]} for n, _ in opts if got.get(n)]
 
@@ -635,11 +730,10 @@ def color_expr(col="color"):
             f"ELSE {col} END")
 
 
-def color_counts(col="color"):
-    where, params = build_where(skip=col)
-    with closing(db()) as con, con:
-        got = dict(con.execute(f"SELECT {color_expr(col)} AS k, COUNT(*) FROM visible_photos AS photos "
-                               f"{where} GROUP BY k", params).fetchall())
+def color_counts(con, col="color"):
+    where, params = build_where(skip=col, con=con)
+    got = dict(con.execute(f"SELECT {color_expr(col)} AS k, COUNT(*) FROM visible_photos AS photos "
+                           f"{where} GROUP BY k", params).fetchall())
     got.pop(None, None)                    # NULL — the photo has not been analysed yet
     order = COLOR_ORDER + [COLOR_MIXED, COLOR_UNKNOWN]
     return [{"k": n, "l": n, "v": got[n], "c": COLOR_SWATCH[n]}
@@ -654,26 +748,50 @@ def api_db_diagnostics():
 
 @app.get("/api/stats")
 def api_stats():
-    with closing(db()) as con, con:
-        total_all, = con.execute("SELECT COUNT(*) FROM visible_photos AS photos").fetchone()
-        if not total_all:
-            return jsonify({"empty": True})
-        where, params = build_where()
+    # Single-valued filters take the first value, so preserve each name's value order.
+    filters = tuple(sorted((name, tuple(values)) for name, values in request.args.lists()))
+    years = year_range()
+    show_files = files_here()
+    with read_snapshot() as (con, revision, snapshot_key):
+        key = (snapshot_key, filters, years, show_files) if snapshot_key else None
+        cached = STATS_CACHE.get(key)
+        if cached is None:
+            result = stats_data(con, catalogue_count(con, snapshot_key), years, show_files)
+    if cached is None:
+        body = jsonify(result).get_data()
+        etag = f"{revision:x}-{blake2s(body, digest_size=16).hexdigest()}"
+        cached = body, etag
+        # build_where can also use the year range for its bad-date filter.
+        if year_range() == years:
+            STATS_CACHE.put(key, cached)
+    body, etag = cached
+    response = app.response_class(body, mimetype="application/json")
+    response.set_etag(etag)
+    response.headers["Cache-Control"] = "private, no-cache"
+    return response.make_conditional(request.environ)
+
+
+def stats_data(con, total_all, years, show_files):
+    if not total_all:
+        return {"empty": True}
+    where, params = build_where(con=con)
+    total = total_all
+    if where:
         total, = con.execute(f"SELECT COUNT(*) FROM visible_photos AS photos {where}", params).fetchone()
-        dup_groups, = con.execute(
-            f"SELECT COUNT(*) FROM (SELECT {dup_key()} FROM visible_photos AS photos "
-            f"GROUP BY 1 HAVING COUNT(*) > 1)"
-        ).fetchone()
-        span = con.execute(
-            f"SELECT MIN(taken), MAX(taken), MIN(ym), MAX(ym) FROM visible_photos AS photos {where}",
-            params).fetchone()
-        sized, = con.execute(f"SELECT COALESCE(SUM(size),0) FROM visible_photos AS photos {where}",
-                             params).fetchone()
+    dup_groups, = con.execute(
+        f"SELECT COUNT(*) FROM (SELECT {dup_key(con=con)} FROM visible_photos AS photos "
+        f"GROUP BY 1 HAVING COUNT(*) > 1)"
+    ).fetchone()
+    span = con.execute(
+        f"SELECT MIN(taken), MAX(taken), MIN(ym), MAX(ym) FROM visible_photos AS photos {where}",
+        params).fetchone()
+    sized, = con.execute(f"SELECT COALESCE(SUM(size),0) FROM visible_photos AS photos {where}",
+                         params).fetchone()
 
     # timeline: an unbroken run of months with no gaps
-    raw = {i["k"]: i["v"] for i in counts("ym", skip=("ym", "year", "baddate"),
+    raw = {i["k"]: i["v"] for i in counts(con, "ym", skip=("ym", "year", "baddate"),
                                           order="key") if i["k"] != NONE_KEY}
-    lo_year, hi_year = year_range()
+    lo_year, hi_year = years
     inside = {k: v for k, v in raw.items() if lo_year <= int(k[:4]) <= hi_year}
     outliers = sum(v for k, v in raw.items() if k not in inside)
     if not inside:                 # the whole archive is outside the range — show it as is
@@ -691,17 +809,17 @@ def api_stats():
             y, m = (y + 1, 1) if m == 12 else (y, m + 1)
 
     # hours: always 0…23
-    hours_raw = {int(i["k"]): i["v"] for i in counts("hour", skip="hour", order="key")
+    hours_raw = {int(i["k"]): i["v"] for i in counts(con, "hour", skip="hour", order="key")
                  if i["k"] != NONE_KEY}
     hours = [{"k": str(h), "l": f"{h:02d}:00", "v": hours_raw.get(h, 0)} for h in range(24)]
 
     # months of the year: always 12
-    mon_raw = {int(i["k"]): i["v"] for i in counts("month", skip="month", order="key")
+    mon_raw = {int(i["k"]): i["v"] for i in counts(con, "month", skip="month", order="key")
                if i["k"] != NONE_KEY}
     months = [{"k": str(m), "l": MONTH_NAMES[m - 1], "v": mon_raw.get(m, 0)}
               for m in range(1, 13)]
 
-    return jsonify({
+    return {
         "empty": False,
         "total": total,
         "totalAll": total_all,
@@ -710,38 +828,38 @@ def api_stats():
         "outliers": outliers,
         "version": VERSION,
         # the page hides the file buttons by this; the server refuses them anyway
-        "files": files_here(),
+        "files": show_files,
         "mixedMax": MIXED_MAX,
         "dupGroups": dup_groups,
-        "dupRule": dupkey.rule_name(sig_ready()),
+        "dupRule": dupkey.rule_name(sig_ready(con)),
         "yearRange": [lo_year, hi_year],
         "charts": {
             "timeline": timeline,
             "month": months,
             "hour": hours,
-            "brand": counts("brand", skip="brand"),
-            "camera": counts("camera", skip="camera"),
-            "lens": counts("lens", skip="lens"),
-            "ext": counts("ext", skip="ext", labeller=lambda v: str(v).upper()),
-            "focal": bucket_counts("focal"),
-            "aperture": bucket_counts("aperture"),
-            "exposure": bucket_counts("exposure"),
-            "iso": bucket_counts("iso"),
-            "size": bucket_counts("size"),
-            "color": color_counts(),
-            "colorCenter": color_counts("color_center"),
-            "tone": derived_counts("tone"),
-            "brightness": bucket_counts("brightness"),
-            "contrast": bucket_counts("contrast"),
-            "clipping": derived_counts("clipping"),
-            "sharpCenter": bucket_counts("sharp_center"),
-            "sharpEdge": bucket_counts("sharp_edge"),
-            "focus": derived_counts("focus"),
-            "dup": derived_counts("dup"),
-        "rating": rating_counts(),
-        "tags": tag_counts(),
+            "brand": counts(con, "brand", skip="brand"),
+            "camera": counts(con, "camera", skip="camera"),
+            "lens": counts(con, "lens", skip="lens"),
+            "ext": counts(con, "ext", skip="ext", labeller=lambda v: str(v).upper()),
+            "focal": bucket_counts(con, "focal"),
+            "aperture": bucket_counts(con, "aperture"),
+            "exposure": bucket_counts(con, "exposure"),
+            "iso": bucket_counts(con, "iso"),
+            "size": bucket_counts(con, "size"),
+            "color": color_counts(con),
+            "colorCenter": color_counts(con, "color_center"),
+            "tone": derived_counts(con, "tone"),
+            "brightness": bucket_counts(con, "brightness"),
+            "contrast": bucket_counts(con, "contrast"),
+            "clipping": derived_counts(con, "clipping"),
+            "sharpCenter": bucket_counts(con, "sharp_center"),
+            "sharpEdge": bucket_counts(con, "sharp_edge"),
+            "focus": derived_counts(con, "focus"),
+            "dup": derived_counts(con, "dup"),
+            "rating": rating_counts(con),
+            "tags": tag_counts(con),
         },
-    })
+    }
 
 
 @app.get("/api/timeline")
@@ -850,10 +968,10 @@ def api_geo():
     cell = GEO_CELLS[level]
     limit = max(1, min(int(request.args.get("limit", 400)), 2000))
 
-    where, params = build_where(skip="geo")
     cond = "lat IS NOT NULL AND lon IS NOT NULL"
-    where = f"{where} AND {cond}" if where else f"WHERE {cond}"
-    with closing(db()) as con, con:
+    with read_snapshot() as (con, _, snapshot_key):
+        where, params = build_where(skip="geo", con=con)
+        where = f"{where} AND {cond}" if where else f"WHERE {cond}"
         total, = con.execute(f"SELECT COUNT(*) FROM visible_photos AS photos {where}", params).fetchone()
         rows = con.execute(
             f"SELECT CAST(lat / ? AS INT) AS gy, CAST(lon / ? AS INT) AS gx,"
@@ -862,9 +980,8 @@ def api_geo():
             f" MIN(taken), MAX(taken)"
             f" FROM visible_photos AS photos {where} GROUP BY gy, gx ORDER BY c DESC LIMIT ?",
             [cell, cell] + params + [limit]).fetchall()
-        with_geo, = con.execute(
-            "SELECT COUNT(*) FROM visible_photos AS photos WHERE lat IS NOT NULL").fetchone()
-        all_photos, = con.execute("SELECT COUNT(*) FROM visible_photos AS photos").fetchone()
+        with_geo = catalogue_count(con, snapshot_key, with_geo=True)
+        all_photos = catalogue_count(con, snapshot_key)
 
     clusters = [{
         "n": r[2],
@@ -899,8 +1016,20 @@ SORTS = {
 }
 
 
+def thumb_version(path, mtime, file_size):
+    if not isinstance(mtime, (int, float)) or not isinstance(file_size, int):
+        return None
+    # Use the same timestamp precision as the scanner's SQLite REAL column.
+    source = f"{THUMB_RECIPE_VERSION}\0{path}\0{float(mtime).hex()}\0{file_size}"
+    return blake2s(source.encode("utf-8"), digest_size=16).hexdigest()
+
+
 def photo_records(con, rows, details=True):
     items = [dict(row) for row in rows]
+    for item in items:
+        path = item["path"] if details else item.pop("_thumb_path")
+        file_size = item["size"] if details else item.pop("_thumb_size")
+        item["thumb_version"] = thumb_version(path, item.pop("_thumb_mtime"), file_size)
     if details:
         # Full cards opened from lists and Timeline get the same companions.
         # One indexed batch avoids per-photo lookups and keeps paths off thumbnails.
@@ -914,11 +1043,12 @@ def timeline_columns(details=False):
     if not details:
         # Tooltips and annotation badges need no request per hovered thumbnail.
         # Portfolio uses the whole-frame color and the same sharpness bands as Statistics.
-        return ("id, filename, taken, width, height, ext, has_raw, rating, mark, camera, lens, focal, focal35, fnumber,"
+        return ("id, filename, taken, date_src, width, height, ext, has_raw, rating, mark, camera, lens, focal, focal35, fnumber,"
+                " path AS _thumb_path, size AS _thumb_size, mtime AS _thumb_mtime,"
                 f" iso, shutter, comment, color_hex, {SHARP_LABEL_COLS}, {TAG_COL}")
     return (
         "id, path, filename, folder, taken, year, date_src, brand, camera, lens,"
-        " focal, focal35, iso, fnumber, shutter, exposure, width, height, size, ext, has_raw,"
+        " focal, focal35, iso, fnumber, shutter, exposure, width, height, size, ext, has_raw, mtime AS _thumb_mtime,"
         f" lat, lon, rating, mark, comment, {TAG_COL},"
         " color, color_hex, color_share, color_center, color_center_hex,"
         " color_center_share, brightness, contrast, chroma, clip_hi, clip_lo,"
@@ -1225,6 +1355,8 @@ def api_timeline_day_tags():
     if not removing and len(wanted) > tags.MAX_TAGS:
         return jsonify({"ok": False, "error": f"Choose up to {tags.MAX_TAGS} tags."}), 400
     expected_revision = None
+    cached_ids = None
+    cached_day = False
     if request.method == "POST":
         if not wanted:
             return jsonify({"ok": False, "error": "Choose at least one tag."}), 400
@@ -1234,6 +1366,15 @@ def api_timeline_day_tags():
                 raise ValueError
         except (KeyError, ValueError):
             return jsonify({"ok": False, "error": "Preview the selection before changing tags."}), 400
+        cached = source.get("cached_photos")
+        cached_day = cached == "*"
+        if cached is not None and not cached_day:
+            try:
+                cached_ids = {int(value) for value in cached.split(",")} if cached else set()
+                if any(not 0 < pid < 2**63 for pid in cached_ids):
+                    raise ValueError
+            except ValueError:
+                return jsonify({"ok": False, "error": "Invalid cached photo IDs."}), 400
     with closing(db()) as con, con:
         con.execute("BEGIN IMMEDIATE" if request.method == "POST" else "BEGIN")
         revision = con.execute("SELECT revision FROM db_state WHERE id=1").fetchone()[0]
@@ -1288,6 +1429,16 @@ def api_timeline_day_tags():
             for tag in wanted:
                 con.execute("INSERT OR IGNORE INTO photo_tags(photo_id,tag) "
                             "SELECT photo_id,? FROM timeline_tag_targets", (tag,))
+        if cached_day or cached_ids is not None:
+            # Use the frozen membership even when an edited tag was itself a filter.
+            cache_join = ""
+            if cached_ids is not None:
+                con.execute("CREATE TEMP TABLE timeline_tag_cached (photo_id INTEGER PRIMARY KEY)")
+                con.executemany("INSERT INTO timeline_tag_cached VALUES (?)", ((pid,) for pid in cached_ids))
+                cache_join = " JOIN timeline_tag_cached AS cached USING (photo_id)"
+            result["updated_tags"] = [dict(row) for row in con.execute(
+                f"SELECT photos.id, {TAG_COL} FROM timeline_tag_targets AS targets{cache_join} "
+                "JOIN photos ON photos.id = targets.photo_id")]
         result["revision"] = con.execute("SELECT revision FROM db_state WHERE id=1").fetchone()[0]
         return jsonify({"ok": True, **result})
 
@@ -1299,13 +1450,23 @@ def api_directories():
     Group files once, then roll each directory into its ancestors. A flat result
     avoids JSON nesting limits for deep archives and needs no per-folder query.
     """
-    with closing(db()) as con:
-        rows = con.execute(
-            "SELECT folder, COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes,"
-            " SUM(CASE WHEN color IS NOT NULL AND color != ?"
-            " AND brightness IS NOT NULL AND sharp_center IS NOT NULL"
-            " AND sharp_edge IS NOT NULL THEN 1 ELSE 0 END) AS analyzed"
-            " FROM visible_photos AS photos GROUP BY folder", (COLOR_UNKNOWN,)).fetchall()
+    with read_snapshot() as (con, _, snapshot_key):
+        key = (snapshot_key, "directories") if snapshot_key else None
+        body = CATALOGUE_CACHE.get(key)
+        if body is None:
+            rows = con.execute(
+                "SELECT folder, COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes,"
+                " SUM(CASE WHEN color IS NOT NULL AND color != ?"
+                " AND brightness IS NOT NULL AND sharp_center IS NOT NULL"
+                " AND sharp_edge IS NOT NULL THEN 1 ELSE 0 END) AS analyzed"
+                " FROM visible_photos AS photos GROUP BY folder", (COLOR_UNKNOWN,)).fetchall()
+    if body is None:
+        body = jsonify(directory_data(rows)).get_data()
+        CATALOGUE_CACHE.put(key, body)
+    return app.response_class(body, mimetype="application/json")
+
+
+def directory_data(rows):
     nodes = {}
     total = {"n": 0, "analyzed": 0, "bytes": 0}
     for row in rows:
@@ -1325,8 +1486,8 @@ def api_directories():
             if parent is None:
                 break
             path = parent
-    return jsonify({"total": total, "items": sorted(
-        nodes.values(), key=lambda node: (node["path"].casefold(), node["path"]))})
+    return {"total": total, "items": sorted(
+        nodes.values(), key=lambda node: (node["path"].casefold(), node["path"]))}
 
 
 @app.get("/api/folders")
@@ -1366,7 +1527,7 @@ def api_photos():
         total, = con.execute(f"SELECT COUNT(*) FROM visible_photos AS photos {where}", params).fetchone()
         rows = con.execute(
             f"SELECT id, path, filename, folder, taken, date_src, brand, camera, lens,"
-            f" focal, focal35, iso, fnumber, shutter, exposure, width, height, size, ext, has_raw,"
+            f" focal, focal35, iso, fnumber, shutter, exposure, width, height, size, ext, has_raw, mtime AS _thumb_mtime,"
             f" lat, lon, rating, mark, comment, {TAG_COL},"
             f" (SELECT COUNT(*) FROM visible_photos AS d"
             f"  WHERE {dup_key('d')} = {dup_key('photos')}) AS dup_n,"
@@ -1392,7 +1553,7 @@ def api_random():
         rows = con.execute(
             f"SELECT id, path, filename, folder, taken, date_src, brand, camera,"
             f" lens, focal, focal35, iso, fnumber, shutter, exposure, width, height,"
-            f" size, ext, has_raw, lat, lon, rating, mark, comment, {TAG_COL},"
+            f" size, ext, has_raw, mtime AS _thumb_mtime, lat, lon, rating, mark, comment, {TAG_COL},"
             f" color, color_hex, color_share, color_center,"
             f" color_center_hex, color_center_share, brightness, contrast,"
             f" chroma, clip_hi, clip_lo, {SHARP_COLS}"
@@ -1408,45 +1569,277 @@ def api_thumb(pid):
     # visibly soft once the picture fills a 2560-pixel screen.
     size = max(64, min(int(request.args.get("s", 260)), 2800))
     with closing(db()) as con, con:
-        row = con.execute("SELECT path, mtime FROM visible_photos AS photos "
+        row = con.execute("SELECT path, mtime, size FROM visible_photos AS photos "
                           "WHERE id=?", (pid,)).fetchone()
     if not row:
         abort(404)
     path = row["path"]
-    if not os.path.isfile(path):
-        abort(404)
-    tag = md5(f"{path}|{row['mtime']}|{size}".encode("utf-8")).hexdigest()
-    cached = os.path.join(CACHE_DIR, tag[:2], tag + ".jpg")
-    if os.path.exists(cached):
-        return send_file(cached, mimetype="image/jpeg")
+    catalog_version = thumb_version(path, row["mtime"], row["size"])
+    for _ in range(2):
+        source = thumb_source_stat(path)
+        version = thumb_version(path, source.st_mtime, source.st_size)
+        key = f"{version}:{source.st_mtime_ns}:{size}"
+        tag = blake2s(key.encode("ascii"), digest_size=16).hexdigest()
+        cached = os.path.join(CACHE_DIR, tag[:2], tag + ".jpg")
+        if not os.path.isfile(cached):
+            # Only generation reads originals. Cache hits can be served even
+            # when another request is reading a file on the same volume.
+            with thumbnail_reads.setdefault(source.st_dev, threading.Lock()):
+                if os.path.isfile(cached):
+                    if thumb_source_stamp(source) != thumb_source_stamp(thumb_source_stat(path)):
+                        continue
+                else:
+                    data = (legacy_thumbnail(path, row["mtime"], source, size)
+                            if version == catalog_version and THUMB_RECIPE_VERSION == 1 else None)
+                    if data is None:
+                        data = render_thumbnail(path, size)
+                    updated = thumb_source_stat(path)
+                    if thumb_source_stamp(source) != thumb_source_stamp(updated):
+                        continue
+                    if not data:
+                        abort(415)
+                    publish_thumbnail(cached, data)
+        immutable = request.args.get("v") == version == catalog_version
+        try:
+            return send_thumbnail(cached, tag, immutable)
+        except FileNotFoundError:
+            continue
+    abort(503, description="Thumbnail source changed during generation. Try again.")
 
-    data = None
+
+def thumb_source_stat(path):
     try:
-        from PIL import Image, ImageOps
+        source = os.stat(path)
+    except OSError:
+        abort(404)
+    if not stat.S_ISREG(source.st_mode):
+        abort(404)
+    return source
+
+
+def thumb_source_stamp(source):
+    return source.st_dev, source.st_ino, source.st_mtime_ns, source.st_size
+
+
+def thumb_source_change_ns(path, source):
+    if os.name != "nt":
+        return source.st_ctime_ns
+
+    # Windows stat reports creation time. Query the change time using a
+    # metadata-only handle so checking the cache never reads the original.
+    import ctypes
+    from ctypes import wintypes
+
+    class FileBasicInfo(ctypes.Structure):
+        _fields_ = [("created", ctypes.c_int64), ("accessed", ctypes.c_int64),
+                    ("written", ctypes.c_int64), ("changed", ctypes.c_int64),
+                    ("attributes", wintypes.DWORD)]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_file = kernel.CreateFileW
+    open_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                          wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    open_file.restype = wintypes.HANDLE
+    get_info = kernel.GetFileInformationByHandleEx
+    get_info.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    get_info.restype = wintypes.BOOL
+    close_handle = kernel.CloseHandle
+    close_handle.argtypes = [wintypes.HANDLE]
+    handle = open_file(path, 0x80, 0x7, None, 3, 0, None)  # Read attributes, share all, open existing.
+    if handle == wintypes.HANDLE(-1).value:
+        return None
+    try:
+        info = FileBasicInfo()
+        if get_info(handle, 0, ctypes.byref(info), ctypes.sizeof(info)) and info.changed > 0:
+            return max(info.created, info.written, info.changed) * 100 - 11_644_473_600_000_000_000
+    finally:
+        close_handle(handle)
+    return None
+
+
+def legacy_thumbnail(path, mtime, source, size):
+    """Promote an intact preview from the old path/mtime/size cache."""
+    key = md5(f"{path}|{mtime}|{size}".encode("utf-8")).hexdigest()
+    cached = os.path.join(CACHE_DIR, key[:2], key + ".jpg")
+    try:
+        with open(cached, "rb") as entry:
+            cached_time = os.fstat(entry.fileno()).st_mtime_ns
+            if cached_time <= source.st_mtime_ns:
+                return None
+            source_change = thumb_source_change_ns(path, source)
+            if source_change is None or cached_time <= source_change:
+                return None
+            data = entry.read()
+    except OSError:
+        return None
+    from PIL import Image
+    try:
+        # The old writer could leave a partial JPEG after an interruption.
+        with Image.open(io.BytesIO(data)) as image:
+            if image.format != "JPEG" or max(image.size) > size:
+                return None
+            image.load()
+        return data
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
+
+
+def send_thumbnail(path, tag, immutable):
+    for wait in (0.01, 0.03, None):
+        try:
+            response = send_file(path, mimetype="image/jpeg", etag=tag, conditional=False)
+        except PermissionError:
+            if wait is None:
+                raise
+            # A freshly published file may briefly be locked on Windows.
+            time.sleep(wait)
+        else:
+            break
+    # An HTTP date rounds to seconds and cannot distinguish same-second replacements.
+    response.headers.pop("Last-Modified", None)
+    response.headers["Cache-Control"] = (f"private, max-age={THUMB_IMMUTABLE_AGE}, immutable"
+                                         if immutable else "private, no-cache")
+    try:
+        return response.make_conditional(request.environ, accept_ranges=True,
+                                         complete_length=response.content_length)
+    except HTTPException:
+        response.close()
+        raise
+
+
+def publish_thumbnail(path, data):
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    temp = tempfile.NamedTemporaryFile(dir=folder, suffix=".tmp", delete=False)
+    try:
+        with temp:
+            temp.write(data)
+        try:
+            # On Windows rename leaves an existing winner in place, including while it is open.
+            # On POSIX replacement is atomic and any reader keeps its already open file.
+            os.rename(temp.name, path)
+        except (FileExistsError, PermissionError):
+            if not os.path.isfile(path):
+                raise
+    finally:
+        try:
+            os.unlink(temp.name)
+        except FileNotFoundError:
+            pass
+
+
+def render_thumbnail(path, size):
+    try:
+        from PIL import Image
         try:
             import pillow_heif  # optional, for HEIC
             pillow_heif.register_heif_opener()
         except Exception:
             pass
         with Image.open(path) as im:
-            try:
-                im.draft("RGB", (size * 2, size * 2))   # the fast path for JPEG
-            except Exception:
-                pass
-            im = ImageOps.exif_transpose(im)
-            im.thumbnail((size, size), Image.LANCZOS)
-            buf = io.BytesIO()
-            im.convert("RGB").save(buf, "JPEG", quality=82, optimize=True)
-            data = buf.getvalue()
+            if size > 800 or im.format not in ("JPEG", "MPO"):
+                return encode_thumbnail(im, size)
+            encoded = exif_thumbnail(im, size)
+            if encoded is not None:
+                return encoded
+            if im.format != "MPO":
+                return encode_thumbnail(im, size)
+            encoded = mpo_thumbnail(im, size)
+            if encoded is not None:
+                return encoded
+        # Reopen the primary frame in case a damaged thumbnail left the decoder
+        # partway through seeking or decoding the secondary frame.
+        with Image.open(path) as im:
+            return encode_thumbnail(im, size)
     except Exception:
-        data = raw_preview(path, size)
+        return raw_preview(path, size)
 
-    if not data:
-        abort(415)
-    os.makedirs(os.path.dirname(cached), exist_ok=True)
-    with open(cached, "wb") as f:
-        f.write(data)
-    return Response(data, mimetype="image/jpeg")
+
+def exif_thumbnail(image, size):
+    """The IFD1 thumbnail lives in the JPEG header."""
+    from PIL import Image
+
+    try:
+        data = image.info.get("exif") or b""
+        if not data.startswith(b"Exif\0\0"):
+            return None
+        exif = image.getexif()
+        # Pillow uses -1 to identify IFD1, the thumbnail directory.
+        directory = exif.get_ifd(-1)
+        offset, length = directory.get(513), directory.get(514)
+        if not isinstance(offset, int) or not isinstance(length, int):
+            return None
+        if offset < 8 or length <= 0 or 6 + offset + length > len(data):
+            return None
+        with Image.open(io.BytesIO(data[6 + offset:6 + offset + length])) as preview:
+            if preview.format == "JPEG":
+                return encode_embedded_thumbnail(
+                    preview, size, image.size, exif.get(274, 1), directory.get(274))
+    except (EOFError, IndexError, KeyError, OSError, TypeError, ValueError):
+        pass
+    return None
+
+
+def mpo_thumbnail(image, size):
+    """Read a camera-marked preview without decoding the primary JPEG."""
+    try:
+        _, preview = image.mpinfo[0xB002]
+        if preview["Attribute"]["MPType"] not in (
+                "Large Thumbnail (VGA Equivalent)", "Large Thumbnail (Full HD Equivalent)"):
+            return None
+        primary_size = image.size
+        primary_orientation = image.getexif().get(274, 1)
+        image.seek(1)
+        orientation = image.getexif().get(274) if image.info.get("exif") else None
+        return encode_embedded_thumbnail(image, size, primary_size, primary_orientation, orientation)
+    except (AttributeError, EOFError, IndexError, KeyError, OSError, TypeError, ValueError):
+        pass
+    return None
+
+
+def encode_embedded_thumbnail(preview, size, primary_size, primary_orientation, orientation):
+    from PIL import Image, ImageOps
+
+    if max(preview.size) < size:
+        return None
+    rotation = (5, 6, 7, 8)
+    width, height = primary_size[::-1] if primary_orientation in rotation else primary_size
+    # Some cameras rotate the stored preview themselves and omit orientation.
+    for candidate in (orientation,) if orientation is not None else (primary_orientation, 1):
+        w, h = preview.size[::-1] if candidate in rotation else preview.size
+        # Nikon D610 previews are about 1% wider than the primary. Trim only
+        # small mismatches so a differently cropped preview falls back.
+        if abs(w * height - h * width) > max(w * height, h * width) * 0.02:
+            continue
+        scale = size / max(width, height)
+        target = max(1, round(width * scale)), max(1, round(height * scale))
+        if w < target[0] or h < target[1]:
+            continue
+        draft_width, draft_height = target[::-1] if candidate in rotation else target
+        preview.draft("RGB", (draft_width * 2, draft_height * 2))
+        preview.getexif()[274] = candidate
+        preview = ImageOps.exif_transpose(preview)
+        preview = ImageOps.fit(preview, target, method=Image.Resampling.LANCZOS)
+        return jpeg_thumbnail_bytes(preview)
+    return None
+
+
+def encode_thumbnail(image, size):
+    from PIL import Image, ImageOps
+
+    try:
+        image.draft("RGB", (size * 2, size * 2))
+    except Exception:
+        pass
+    image = ImageOps.exif_transpose(image)
+    image.thumbnail((size, size), Image.LANCZOS)
+    return jpeg_thumbnail_bytes(image)
+
+
+def jpeg_thumbnail_bytes(image):
+    buf = io.BytesIO()
+    image.convert("RGB").save(buf, "JPEG", quality=82, optimize=True)
+    return buf.getvalue()
 
 
 def raw_preview(path, size):
@@ -1489,11 +1882,11 @@ def api_mark(pid):
         changed = con.execute("UPDATE photos SET mark = ? WHERE id = ? AND EXISTS "
                               "(SELECT 1 FROM visible_photos AS v WHERE v.id = photos.id)",
                               (value or None, pid)).rowcount
-        con.commit()
         if not changed:
             return jsonify({"ok": False, "error": "No such photo"}), 404
         row = con.execute("SELECT rating, mark FROM visible_photos AS photos WHERE id = ?",
                           (pid,)).fetchone()
+        con.commit()
     return jsonify({"ok": True, "rating": row["rating"], "mark": row["mark"]})
 
 

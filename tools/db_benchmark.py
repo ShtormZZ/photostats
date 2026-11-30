@@ -74,6 +74,7 @@ def scenarios(con):
         "statistics": "/api/stats",
         "statistics_day": f"/api/stats?day={day}",
         "directories": "/api/directories",
+        "geo": "/api/geo",
         "timeline": "/api/timeline/photos?limit=8&seed=database-benchmark",
         "timeline_day": f"/api/timeline/photos?day={day}&seed=database-benchmark",
         "expanded_day": f"/api/timeline/day?day={day}&limit=200",
@@ -94,7 +95,7 @@ def response_digest(data):
     return hashlib.sha256(json.dumps(data, ensure_ascii=True, sort_keys=True).encode()).hexdigest()
 
 
-def measure(path, urls, warmups, repeats):
+def measure(path, urls, warmups, repeats, cache_mode="cold"):
     results = {}
     for name, url in urls.items():
         counter = {"selects": 0, "connections": 0}
@@ -108,23 +109,39 @@ def measure(path, urls, warmups, repeats):
             con.row_factory = sqlite3.Row
             con.set_trace_callback(trace)
             return con
-        with patch.object(app, "db", connect), app.app.test_client() as client:
+        with patch.object(app, "DB_PATH", path), patch.object(app, "db", connect), app.app.test_client() as client:
+            caches = (app.STATS_CACHE, app.CATALOGUE_CACHE)
+            headers = {}
+            expected_status = 200
+            if cache_mode != "cold":
+                for cache in caches:
+                    cache.clear()
+                prime = client.get(url)
+                if prime.status_code != 200:
+                    raise RuntimeError(f"{name} returned HTTP {prime.status_code} while priming the cache")
+                if cache_mode == "conditional":
+                    headers["If-None-Match"] = prime.headers["ETag"]
+                    expected_status = 304
             elapsed = []
             for i in range(warmups + repeats):
+                if cache_mode == "cold":
+                    for cache in caches:
+                        cache.clear()
                 counter.update(selects=0, connections=0)
                 start = time.perf_counter()
-                response = client.get(url)
+                response = client.get(url, headers=headers)
                 duration = (time.perf_counter() - start) * 1000
-                if response.status_code != 200:
+                if response.status_code != expected_status:
                     raise RuntimeError(f"{name} returned HTTP {response.status_code}")
                 if i >= warmups:
                     elapsed.append(duration)
-            data = response.get_json()
+            digest = (response_digest(response.get_json())
+                      if name != "random" and expected_status == 200 else None)
             results[name] = {"median_ms": round(statistics.median(elapsed), 3),
                              "p95_ms": round(sorted(elapsed)[math.ceil(len(elapsed) * 0.95) - 1], 3),
                              "selects": counter["selects"], "connections": counter["connections"],
                              "response_bytes": len(response.data),
-                             "digest": response_digest(data) if name != "random" else None}
+                              "digest": digest}
         print(f"  {name}: {results[name]['median_ms']} ms", flush=True)
     return results
 
@@ -143,6 +160,11 @@ def run(path, warmups, repeats, source, distribution, seed):
         after_plan = plan(con)
     print("After maintenance", flush=True)
     after = measure(path, urls, warmups, repeats)
+    print("Warm application cache", flush=True)
+    cached_urls = {name: urls[name] for name in ("statistics", "statistics_day", "directories", "geo")}
+    warm = measure(path, cached_urls, warmups, repeats, cache_mode="warm")
+    print("Conditional GET", flush=True)
+    conditional = measure(path, {"statistics": urls["statistics"]}, warmups, repeats, cache_mode="conditional")
     comparisons = {}
     for name in urls:
         ratio = after[name]["median_ms"] / max(before[name]["median_ms"], 0.001)
@@ -155,7 +177,8 @@ def run(path, warmups, repeats, source, distribution, seed):
             "distribution": distribution if not source else None, "rows": rows, "seed": seed,
             "warmups": warmups, "repeats": repeats,
             "before_plan": before_plan, "after_plan": after_plan,
-            "maintenance": maintenance, "before": before, "after": after,
+             "maintenance": maintenance, "before": before, "after": after,
+             "cache": {"warm": warm, "conditional": conditional},
             "comparison": comparisons}
 
 

@@ -6,6 +6,7 @@ photos.db
 *.db-journal
 *.db-wal
 *.db-shm
+*.scan-lock
 *.db.backups/
 # The thumbnail cache is pieces of your photos.
 cache/
@@ -19,6 +20,8 @@ settings.json
 /docs/database-maintenance.md
 /docs/rescan.md
 /docs/db-benchmark.local.json
+/docs/photostats_review_tasks.md
+/docs/photostats_web_review.md
 *.log
 
 # --- Environment ---

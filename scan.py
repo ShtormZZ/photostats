@@ -1467,6 +1467,7 @@ def check_dups(db_path, roots, exts, min_size, workers=4):
         print(f"No database at {db_path}. Scan your folders first.")
         return 1
     stop_on_break()
+    con = None
     try:
         con = open_db_ro(db_path)
         by_sig = dupkey.sigs_complete(con)
@@ -1479,6 +1480,8 @@ def check_dups(db_path, roots, exts, min_size, workers=4):
             f"SELECT {dupkey.dup_key(by_sig=by_sig)} FROM photos WHERE {present}") if k}
         paths = {p for p, in con.execute(f"SELECT path FROM photos WHERE {present}")}
     except sqlite3.Error as e:
+        if con is not None:
+            con.close()
         print(f"Cannot read the database: {e}")
         return 1
     print(f"Checking against {len(paths)} photos in the archive.")
@@ -1607,7 +1610,7 @@ def run_rescan(args):
                     rescan.apply_plan(con, plan, COLUMNS, FILE_RESULTS)
                     db_schema.maintain_statistics(con)
             print(f"Applied: {rescan.summary(plan)}.")
-    except (OSError, ValueError, sqlite3.Error) as exc:
+    except (OSError, ValueError, sqlite3.Error, jobs.JobConflict) as exc:
         print(f"Rescan failed: {exc}", flush=True)
         return 1
     return 0
@@ -1680,16 +1683,22 @@ def main():
         return check_dups(args.db, args.roots, active_exts(args),
                           max(0, args.min_kb) * 1024, args.workers)
 
+    try:
+        return _run_scan(args)
+    except jobs.JobConflict as exc:
+        print(exc, flush=True)
+        return 1
+
+
+def _run_scan(args):
     if args.hash_only:
         if not os.path.exists(args.db):
             print(f"No database at {args.db}. Scan your folders first.")
             return
-        con = open_db(args.db)
-        with jobs.Job(args.db, "sign") as job:
+        with jobs.Job(args.db, "sign") as job, closing(open_db(args.db)) as con:
             sign_files(con, min((os.cpu_count() or 4) * 2, 12),
                        full=args.hash_full, job=job)
-        db_schema.maintain_statistics(con)
-        con.close()
+            db_schema.maintain_statistics(con)
         print("\nDone. Now run:  python app.py")
         return
 
@@ -1697,12 +1706,10 @@ def main():
         if not os.path.exists(args.db):
             print(f"No database at {args.db}. Scan your folders first.")
             return
-        con = open_db(args.db)
-        with jobs.Job(args.db, "images") as job:
+        with jobs.Job(args.db, "images") as job, closing(open_db(args.db)) as con:
             analyze_colors(con, find_exiftool()[0], min(os.cpu_count() or 4, 8),
                            reset=args.recolor, job=job)
-        db_schema.maintain_statistics(con)
-        con.close()
+            db_schema.maintain_statistics(con)
         print("\nDone. Now run:  python app.py")
         return
 
@@ -1714,9 +1721,12 @@ def main():
 
 
 def exif_pass(args, job):
-    """The EXIF pass proper: walk the folders, read what is new or changed."""
-    con = open_db(args.db)
+    with closing(open_db(args.db)) as con:
+        _update_exif(args, job, con)
 
+
+def _update_exif(args, job, con):
+    """The EXIF pass proper: walk the folders, read what is new or changed."""
     row = con.execute("SELECT v FROM meta WHERE k = 'exif_version'").fetchone()
     stored_exif = int(row[0]) if row else 0
     if stored_exif != EXIF_VERSION and not args.full:
@@ -1758,7 +1768,6 @@ def exif_pass(args, job):
     report_passed(passed_by)
     if not todo:
         db_schema.maintain_statistics(con)
-        con.close()
         print("Nothing to update.")
         job.note = "nothing new"
         return
@@ -1829,13 +1838,13 @@ def exif_pass(args, job):
     # line, as it would be started on its own
     if args.hash:
         print()
-        with jobs.Job(args.db, "sign") as sub:
+        with job.child("sign") as sub:
             sign_files(con, min((os.cpu_count() or 4) * 2, 12),
                        full=args.hash_full, job=sub)
 
     if args.colors:
         print()
-        with jobs.Job(args.db, "images") as sub:
+        with job.child("images") as sub:
             analyze_colors(con, exe, min(os.cpu_count() or 4, 8),
                            reset=args.recolor, job=sub)
 
@@ -1862,8 +1871,6 @@ def exif_pass(args, job):
     year_limit = datetime.now().year + 1
     odd, = con.execute("SELECT COUNT(*) FROM visible_photos WHERE year < 1990 OR year > ?",
                        (year_limit,)).fetchone()
-    con.close()
-
     print(f"\nDone in {time.time() - started:.0f} s.")
     print(f"In the database: {total} photos, years {yrs[0]}–{yrs[1]}.")
     if files > total:

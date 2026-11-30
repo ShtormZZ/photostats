@@ -25,8 +25,19 @@ working: walking a large archive on a network drive, or a hundred RAW files in
 one batch.
 """
 
+import errno
+import os
+import sqlite3
 import threading
 import time
+from contextlib import ExitStack, closing, contextmanager
+from datetime import datetime
+from pathlib import Path
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 import db_schema
 
@@ -35,9 +46,67 @@ HEARTBEAT = 3        # seconds between the writes of a running pass
 # because one can be held up for a while waiting on the pass's own write lock.
 STALE = 20
 KEEP = 50            # rows kept; this is a status line, not a log
+LOCK_SUFFIX = ".scan-lock"
+_catalogue_locks = set()
 
 KINDS = {"exif": "Reading EXIF", "images": "Analysing images",
          "sign": "Signing files", "rescan": "Applying folder rescan"}
+
+
+class JobConflict(RuntimeError):
+    def __init__(self, active=None):
+        message = "Another pass is already running for this catalogue"
+        if active is not None:
+            kind, started = active
+            message += (f": {KINDS.get(kind, kind)} "
+                        f"(started {datetime.fromtimestamp(started):%Y-%m-%d %H:%M:%S})")
+        super().__init__(message + ".")
+
+
+def _running_job(path):
+    """Read conflict details without waiting for a catalogue writer."""
+    uri = Path(path).as_uri() + "?mode=ro"
+    try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=0)) as con:
+            return con.execute("SELECT kind, started FROM jobs WHERE state = 'running' "
+                               "ORDER BY id DESC LIMIT 1").fetchone()
+    except sqlite3.Error:
+        return None
+
+
+def _close_inherited_locks():
+    # On Unix the image pool can fork. A worker must not keep the parent's
+    # open file description locked if the scanner is killed.
+    for lock in _catalogue_locks:
+        lock.close()
+    _catalogue_locks.clear()
+
+
+if os.name != "nt":
+    os.register_at_fork(after_in_child=_close_inherited_locks)
+
+
+@contextmanager
+def _lock_catalogue(path):
+    path = os.path.realpath(path)
+    lock = open(path + LOCK_SUFFIX, "ab")
+    _catalogue_locks.add(lock)
+    try:
+        try:
+            if os.name == "nt":
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EAGAIN):
+                raise JobConflict(_running_job(path)) from exc
+            raise
+        yield
+    finally:
+        # Keep the file. Removing it could let two processes lock different files.
+        lock.close()
+        _catalogue_locks.discard(lock)
 
 
 def ensure_schema(con):
@@ -76,7 +145,7 @@ class Job:
     else — unless the pass already settled it with `stop()`.
     """
 
-    def __init__(self, db_path, kind, phase=None):
+    def __init__(self, db_path, kind, phase=None, *, _parent=None):
         self.kind = kind
         self.phase = phase
         self.done = 0
@@ -84,25 +153,46 @@ class Job:
         self.state = "running"
         self.note = None
         self._path = db_path
+        self._parent = _parent
+        self._resources = None
         self._halt = threading.Event()
         self._lock = threading.Lock()
 
     def __enter__(self):
-        # A connection of its own: the pass's connection belongs to its thread,
-        # and its transactions are its own business.
-        self._con = db_schema.open_database(
-            self._path, maintenance=False, check_same_thread=False)
-        now = time.time()
-        with self._lock:
-            self.id = self._con.execute(
-                "INSERT INTO jobs (kind, state, phase, started, beat)"
-                " VALUES (?, 'running', ?, ?, ?)",
-                (self.kind, self.phase, now, now)).lastrowid
-            self._con.execute("DELETE FROM jobs WHERE id <= ?", (self.id - KEEP,))
-            self._con.commit()
-        self._thread = threading.Thread(target=self._beat, daemon=True)
-        self._thread.start()
+        with ExitStack() as resources:
+            if self._parent is None:
+                resources.enter_context(_lock_catalogue(self._path))
+            elif self._parent._resources is None:
+                raise RuntimeError("A child pass requires a running parent pass")
+            # Progress has its own connection, separate from catalogue writes.
+            self._con = resources.enter_context(closing(db_schema.open_database(
+                self._path, maintenance=False, check_same_thread=False)))
+            with self._con:
+                self._con.execute("BEGIN IMMEDIATE")
+                now = time.time()
+                if self._parent is None:
+                    cutoff = now - STALE
+                    active = self._con.execute(
+                        "SELECT kind, started FROM jobs WHERE state = 'running' AND beat >= ? "
+                        "ORDER BY id DESC LIMIT 1", (cutoff,)).fetchone()
+                    if active is not None:
+                        raise JobConflict(active)
+                    self._con.execute(
+                        "UPDATE jobs SET state = 'stopped', finished = beat "
+                        "WHERE state = 'running' AND beat < ?", (cutoff,))
+                self.id = self._con.execute(
+                    "INSERT INTO jobs (kind, state, phase, started, beat)"
+                    " VALUES (?, 'running', ?, ?, ?)",
+                    (self.kind, self.phase, now, now)).lastrowid
+                self._con.execute("DELETE FROM jobs WHERE id <= ?", (self.id - KEEP,))
+            self._thread = threading.Thread(target=self._beat, daemon=True)
+            self._thread.start()
+            self._resources = resources.pop_all()
         return self
+
+    def child(self, kind, phase=None):
+        """Report an inner pass using this run's catalogue lock."""
+        return Job(self._path, kind, phase, _parent=self)
 
     def stop(self, note=None):
         """A pass that catches Ctrl+C itself and carries on to its summary says
@@ -114,16 +204,16 @@ class Job:
         now = time.time()
         with self._lock:
             try:
-                self._con.execute(
-                    "UPDATE jobs SET state = ?, phase = ?, done = ?, total = ?,"
-                    " beat = ?, finished = ?, note = ? WHERE id = ?",
-                    (self.state if final else "running", self.phase, self.done,
-                     self.total, now, now if final else None, self.note, self.id))
-                self._con.commit()
+                with self._con:
+                    self._con.execute(
+                        "UPDATE jobs SET state = ?, phase = ?, done = ?, total = ?,"
+                        " beat = ?, finished = ?, note = ? WHERE id = ?",
+                        (self.state if final else "running", self.phase, self.done,
+                         self.total, now, now if final else None, self.note, self.id))
             except sqlite3.Error:
                 # The status line is not worth stopping a pass over. A missed
                 # beat is the next one's job; a missed final write reads as
-                # stopped once the silence runs out, which is nearly true.
+                # stopped once the silence runs out.
                 pass
 
     def _beat(self):
@@ -131,15 +221,19 @@ class Job:
             self._write()
 
     def __exit__(self, kind, exc, tb):
-        self._halt.set()
-        self._thread.join(timeout=HEARTBEAT + 1)
-        if kind is not None:
-            if issubclass(kind, KeyboardInterrupt):
-                self.state = "stopped"
-            else:
-                self.state, self.note = "failed", f"{kind.__name__}: {exc}"
-        elif self.state == "running":
-            self.state = "done"
-        self._write(final=True)
-        self._con.close()
+        try:
+            self._halt.set()
+            self._thread.join()
+            if kind is not None:
+                if issubclass(kind, KeyboardInterrupt):
+                    self.state = "stopped"
+                else:
+                    self.state, self.note = "failed", f"{kind.__name__}: {exc}"
+            elif self.state == "running":
+                self.state = "done"
+            self._write(final=True)
+        finally:
+            with self._lock:
+                resources, self._resources = self._resources, None
+                resources.close()
         return False
