@@ -1540,9 +1540,14 @@ SCRIPT = r"""
     await wait(() => photoTimeline.mounted.get(portfolioDay.day)?.portfolioNodes.get(featuredIndex)?.querySelector(".portfolio-caption").textContent === note,
       "saved caption on remounted featured tile");
     change("portfolioShowBigPics", false);
-    row = await revealDay(portfolioDay);
     const compactStream = photoTimeline.portfolioStream;
     const compactButton = () => photoTimeline.mounted.get(portfolioDay.day)?.photoNodes.get(featuredIndex);
+    const compactBox = compactStream.photos.get(featured.id);
+    const compactStageTop = $("timelineStage").getBoundingClientRect().top + scrollY;
+    scrollTo(0, compactStageTop + compactBox.top);
+    schedulePhotoTimeline();
+    await wait(() => !photoTimeline.frame && compactButton(), "featured tile mounted in the uniform grid");
+    row = photoTimeline.mounted.get(portfolioDay.day);
     const fillsRows = ({cells, entries, columns, height, pitch, gap}) => cells.length === entries.length &&
       cells.every((cell, i) => cell.width === 1 && cell.height === 1 &&
         cell.left === i % columns && cell.top === Math.floor(i / columns)) &&
@@ -1550,14 +1555,16 @@ SCRIPT = r"""
     check("Turning off Show big pics fills rows in capture order across days without fillers",
       fillsRows(compactStream) && compactStream.dayStarts.size > 1 && !$("portfolioFillers") &&
       compactStream.variants.size === 0 && inPortfolioOrder(portfolioDay.allItems));
-    check("The uniform grid shows ratings on the photos and omits comments from tiles and tooltips", !!compactButton() &&
+    check("The uniform grid shows ratings on the photos",
       [...row.photoNodes.values()].every(button => {
         const rating = effRating(photos.get(Number(button.dataset.pid)));
         const badge = button.querySelector(".timeline-badge");
         const expected = !rating ? "" : rating === "great" ? "5+" : rating === "bad" ? "✗ bad" : "★".repeat(+rating);
-        return badge.textContent === expected && !!badge.getClientRects().length === !!rating && button.thumbJob.size === 200 &&
-          button.querySelector(".portfolio-caption").hidden && !button.title.includes("\nComment: ");
+        return badge.textContent === expected && !!badge.getClientRects().length === !!rating;
       }));
+    check("The uniform grid uses small previews and omits comments from tiles and tooltips",
+      [...row.photoNodes.values()].every(button => button.thumbJob.size === 200 &&
+        button.querySelector(".portfolio-caption").hidden && !button.title.includes("\nComment: ")));
     await openTimelinePhoto(portfolioDay, featured.id);
     check("The uniform grid preserves the editable comment and capture-order navigation in the card",
       $("detail").querySelector(".notebox textarea").value === note && inPortfolioOrder(state.deck));
