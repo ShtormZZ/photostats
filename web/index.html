@@ -116,14 +116,21 @@ button.directory-toggle:not(:disabled):hover{background:var(--frame)}
 #directoryEmpty{padding:28px;text-align:center;color:var(--muted)}
 
 /* ---------- daily photo timeline ---------- */
+/* Keep the measured stage width stable when the first page adds a scrollbar. */
+html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
 .photo-timeline{padding:0 20px 30px;overflow-anchor:none}
 .timeline-tools{position:sticky;top:var(--topbar,57px);z-index:20;background:var(--ground);
-  display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:16px 0;border-bottom:1px solid var(--line)}
+  padding:16px 0;border-bottom:1px solid var(--line)}
+.timeline-controls,.timeline-view-controls,.timeline-filters{display:flex;align-items:center;
+  gap:8px 12px;flex-wrap:wrap;min-width:0;max-width:100%}
+.timeline-filters{justify-content:flex-end;margin-left:auto}
 .timeline-tools h1{font:600 19px var(--display);margin:0}
 .timeline-tools label{font-size:12px;color:var(--muted)}
 .timeline-tools select{padding:6px;background:var(--panel);color:var(--paper);border:1px solid var(--line);
   border-radius:3px;font:12px var(--body);max-width:100%}
-.timeline-help{font-size:12px;color:var(--muted);line-height:1.6;margin:12px 0}
+.timeline-help{font-size:12px;color:var(--muted);line-height:1.6;margin-top:10px}
+.timeline-help p{margin:0}
+.timeline-help p+p{margin-top:4px}
 .timeline-option{display:flex;align-items:center;gap:6px;min-width:0}
 .timeline-option input{accent-color:var(--safelight)}
 .timeline-tags{position:relative;max-width:100%}
@@ -139,17 +146,17 @@ button.directory-toggle:not(:disabled):hover{background:var(--frame)}
 .timeline-tag-options label{display:flex;align-items:center;gap:7px;padding:6px 0;color:var(--paper)}
 .timeline-tag-options .n{margin-left:auto;color:var(--muted);font:11px var(--data)}
 .timeline-tag-status{font-size:11px;color:var(--muted);margin-top:6px}
-.timeline-tag-chips{display:flex;flex-wrap:wrap;gap:5px;max-width:100%}
+.timeline-tag-chips{display:flex;flex-wrap:wrap;gap:5px;max-width:100%;margin-top:8px}
 .timeline-tag-chips:empty{display:none}
 .timeline-tag-chips button{font-size:11px;color:var(--safelight);border:1px solid var(--line);
   border-radius:12px;padding:3px 8px;overflow-wrap:anywhere;max-width:100%}
 .timeline-tools :focus-visible{outline:2px solid var(--safelight);outline-offset:3px}
-.timeline-extra{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex-basis:100%;min-width:0}
-.timeline-extra-options{position:relative;width:360px;max-width:100%;min-width:0}
+.timeline-extra{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;max-width:100%}
+.timeline-extra-options{position:relative;width:132px;max-width:100%;min-width:0}
 .timeline-extra-options summary{padding:6px 9px;border:1px solid var(--line);border-radius:3px;
   cursor:pointer;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .timeline-extra-options.disabled{opacity:.5;pointer-events:none}
-.timeline-extra-menu{position:absolute;top:100%;right:0;width:100%;z-index:25;background:var(--panel);
+.timeline-extra-menu{position:absolute;top:100%;right:0;width:min(360px,calc(100vw - 48px));z-index:25;background:var(--panel);
   padding:10px;border:1px solid var(--line);border-radius:3px;box-shadow:0 6px 18px rgba(8,7,11,.6)}
 .timeline-extra-menu input{width:100%;min-width:0;padding:7px;background:var(--ground);color:var(--paper);
   border:1px solid var(--line);border-radius:3px;font:12px var(--body)}
@@ -201,7 +208,7 @@ button.directory-toggle:not(:disabled):hover{background:var(--frame)}
   background:#16151AE6;color:var(--safelight);font:600 10px var(--data);line-height:1.2;
   white-space:nowrap;vertical-align:middle}
 .raw-badge[hidden]{display:none}
-.timeline-photo > .raw-badge{position:absolute;left:3px;top:3px}
+.timeline-photo > .raw-badge{position:absolute;left:3px;top:3px;pointer-events:none}
 .timeline-photo .noimg{font:11px var(--data);color:var(--muted)}
 .timeline-photo.in .noimg{display:none}
 .thumb-image{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none}
@@ -215,6 +222,12 @@ button.directory-toggle:not(:disabled):hover{background:var(--frame)}
 .timeline-photos.expanded{display:block;position:relative}
 .timeline-photos.expanded .timeline-photo{position:absolute}
 .timeline-photo.pending{cursor:default;opacity:.5}
+.photo-hover-preview{position:fixed;z-index:40;display:flex;flex-direction:column;box-sizing:border-box;
+  width:min(424px,calc(100% - 16px));
+  max-height:calc(100% - 16px);overflow:hidden;pointer-events:none;padding:8px;background:var(--panel);
+  color:var(--paper);border:1px solid var(--line);border-radius:4px;box-shadow:0 6px 24px #0009}
+.photo-hover-preview img{display:block;height:auto;min-height:0;object-fit:contain;margin:0 auto 8px;border-radius:2px}
+.photo-hover-info{flex:none;font:12px/1.4 var(--body);white-space:pre-wrap;overflow-wrap:anywhere}
 .timeline-actions{position:sticky;top:calc(var(--topbar,57px) + var(--timeline-tools,66px) + 10px);
   align-self:start;display:flex;flex-direction:column;gap:8px;min-width:0}
 .timeline-actions .tool{padding:8px 5px;letter-spacing:0;white-space:normal;line-height:1.4}
@@ -225,7 +238,7 @@ button.directory-toggle:not(:disabled):hover{background:var(--frame)}
 .photo-timeline.portfolio{padding-left:8px;padding-right:8px}
 .photo-timeline:not(.portfolio) .portfolio-option{display:none}
 .portfolio .timeline-stage{margin-left:0;border-left:0}
-.portfolio .timeline-help{display:none}
+.portfolio .timeline-help-timeline{display:none}
 .portfolio-group{display:contents}
 .portfolio-fillers{position:absolute;inset:0;pointer-events:none}
 .portfolio-outlines{position:absolute;pointer-events:none}
@@ -527,12 +540,12 @@ button.directory-toggle:not(:disabled):hover{background:var(--frame)}
   font-size:9px;background:linear-gradient(transparent,rgba(10,9,13,.92));color:var(--paper);
   text-align:left;opacity:0;transition:opacity .15s;white-space:nowrap;overflow:hidden}
 .cellwrap .cell:hover .cap{opacity:1}
-.cellwrap .cell > .raw-badge{position:absolute;left:4px;bottom:4px}
+.cellwrap .cell > .raw-badge{position:absolute;left:4px;bottom:4px;pointer-events:none}
 .cellwrap .cell.has-raw .cap{bottom:24px}
-/* The comment is only a mark over the picture: the text needs the card, and a
+/* The comment is only a mark over the picture: the text can use the preview or card, and a
    caption over a 120-pixel thumbnail would cover the thing being captioned. It
    stays visible without hovering, like a rating that has been set. */
-.cellwrap .cell .note{position:absolute;right:4px;bottom:3px;z-index:1}
+.cellwrap .cell .note{position:absolute;right:4px;bottom:3px;z-index:1;pointer-events:none}
 /* Rating a batch is quicker over the pictures than down the list, so the strip
    carries the control too. A cell is about 120 px wide, which the full control
    does not fit into, so here it loses its dividers and its "from EXIF" note.
@@ -603,6 +616,11 @@ button.directory-toggle:not(:disabled):hover{background:var(--frame)}
 .lexp .facts div:first-child{font-family:var(--data);color:var(--muted)}
 .lexp .path{font-family:var(--data);font-size:10.5px;color:var(--muted);
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.duplicate-group,.duplicate-paths{display:flex;flex-direction:column;gap:4px;min-width:0}
+.duplicate-group > .act2{align-self:flex-start}
+.duplicate-group [role="status"]{font-size:11px;color:var(--muted)}
+.duplicate-group [role="status"]:empty,.duplicate-paths:empty{display:none}
+.duplicate-paths .act2{text-align:left;overflow-wrap:anywhere;font-family:var(--data)}
 .acts2{display:flex;flex-wrap:wrap;gap:6px}
 .act2{border:1px solid var(--line);border-radius:2px;padding:4px 8px;font-size:11.5px;
   color:var(--muted)}
@@ -711,8 +729,9 @@ button.directory-toggle:not(:disabled):hover{background:var(--frame)}
 .toast.on{display:block}
 
 @media (max-width:560px){
-  .timeline-tags{position:static}
-  .timeline-tag-menu{top:auto;max-width:100%}
+  .timeline-controls,.timeline-view-controls,.timeline-filters{gap:6px 8px}
+  .timeline-tags,.timeline-extra-options{position:static}
+  .timeline-tag-menu,.timeline-extra-menu{top:auto;max-width:100%}
   .lexp{flex-direction:column}
   .lexp .pic{width:100%;height:150px}
   .cols.hours{gap:1px}
@@ -763,79 +782,87 @@ button.directory-toggle:not(:disabled):hover{background:var(--frame)}
 
 <main class="photo-timeline" id="photoTimeline" hidden>
   <div class="timeline-tools" id="timelineTools">
-    <h1>Timeline</h1>
-    <span class="timeline-option"><label for="timelineView">View</label>
-    <select id="timelineView" autocomplete="off">
-      <option value="timeline">Timeline</option>
-      <option value="portfolio">Portfolio</option>
-    </select></span>
-    <label class="timeline-option portfolio-option"><input id="portfolioShowBorders" type="checkbox" autocomplete="off">Show day borders</label>
-    <label class="timeline-option portfolio-option"><input id="portfolioShowDates" type="checkbox" autocomplete="off">Show dates</label>
-    <label class="timeline-option portfolio-option"><input id="portfolioShowBigPics" type="checkbox" autocomplete="off">Show big pics</label>
-    <div class="grow"></div>
-    <details class="timeline-tags" id="timelineTags">
-      <summary id="timelineTagsSummary">Tags: all</summary>
-      <div class="timeline-tag-menu">
-        <input type="search" id="timelineTagSearch" placeholder="Search tags" aria-label="Search Timeline tags">
-        <button class="tool" id="timelineTagsClear">Clear selected tags</button>
-        <div class="timeline-tag-options" id="timelineTagOptions" role="group" aria-label="Match any selected tag"></div>
-        <div class="timeline-tag-status" id="timelineTagStatus" role="status" aria-live="polite"></div>
+    <div class="timeline-controls">
+      <div class="timeline-view-controls">
+        <h1>Timeline</h1>
+        <span class="timeline-option"><label for="timelineView">View</label>
+        <select id="timelineView" autocomplete="off">
+          <option value="timeline">Timeline</option>
+          <option value="portfolio">Portfolio</option>
+        </select></span>
+        <button class="tool" type="button" id="timelineHelpToggle" aria-expanded="false" aria-controls="timelineHelp">Help</button>
+        <label class="timeline-option portfolio-option"><input id="portfolioShowBorders" type="checkbox" autocomplete="off">Show day borders</label>
+        <label class="timeline-option portfolio-option"><input id="portfolioShowDates" type="checkbox" autocomplete="off">Show dates</label>
+        <label class="timeline-option portfolio-option"><input id="portfolioShowBigPics" type="checkbox" autocomplete="off">Show big pics</label>
       </div>
-    </details>
-    <span class="timeline-option"><label for="timelineRating">Rating</label>
-    <select id="timelineRating" autocomplete="off">
-      <option value="all">Good to bad</option>
-      <option value="good" selected>Good only (5+, 5, 4)</option>
-      <option value="great">5+ only</option>
-    </select></span>
-    <label class="timeline-option"><input id="timelineUnrated" type="checkbox" autocomplete="off" checked>Include unrated</label>
-    <label class="timeline-option"><input id="timelineLimit" type="checkbox" autocomplete="off"><span id="timelineLimitLabel">15 per day</span></label>
-    <span class="timeline-option"><label for="timelineOrder">Date order</label>
-    <select id="timelineOrder">
-      <option value="desc">Newest first</option>
-      <option value="asc">Oldest first</option>
-    </select></span>
-    <button class="tool" id="timelineRefresh">Refresh</button>
-    <div class="timeline-tag-chips" id="timelineTagChips" aria-label="Selected Timeline tags"></div>
-    <div class="timeline-extra">
-      <label for="timelineFilter">Filter</label>
-      <select id="timelineFilter" autocomplete="off">
-        <option value="">No extra filter</option>
-        <option value="year">Year</option>
-        <option value="camera">Camera models</option>
-        <option value="lens">Lenses</option>
-        <option value="focal">Focal lengths</option>
-        <option value="aperture">Aperture</option>
-      </select>
-      <details class="timeline-extra-options disabled" id="timelineFilterOptions">
-        <summary id="timelineFilterSummary" aria-label="Timeline filter option" aria-disabled="true" tabindex="-1">Choose a filter first</summary>
-        <div class="timeline-extra-menu">
-          <input id="timelineOptionSearch" type="search" autocomplete="off" maxlength="200" placeholder="Search options" aria-label="Search filter options">
-          <div class="timeline-extra-list" id="timelineOptionList" role="listbox" aria-label="Choose one filter option"></div>
-          <div class="timeline-extra-status" id="timelineOptionStatus" role="status" aria-live="polite"></div>
-          <button class="tool" id="timelineOptionMore" hidden>More</button>
-          <button class="tool" id="timelineOptionRetry" hidden>Try again</button>
-          <button class="tool" id="timelineOptionClear" disabled>Clear option</button>
+      <div class="timeline-filters">
+        <details class="timeline-tags" id="timelineTags">
+          <summary id="timelineTagsSummary">Tags: all</summary>
+          <div class="timeline-tag-menu">
+            <input type="search" id="timelineTagSearch" placeholder="Search tags" aria-label="Search Timeline tags">
+            <button class="tool" id="timelineTagsClear">Clear selected tags</button>
+            <div class="timeline-tag-options" id="timelineTagOptions" role="group" aria-label="Match any selected tag"></div>
+            <div class="timeline-tag-status" id="timelineTagStatus" role="status" aria-live="polite"></div>
+          </div>
+        </details>
+        <span class="timeline-option"><label for="timelineRating">Rating</label>
+        <select id="timelineRating" autocomplete="off">
+          <option value="all">Good to bad</option>
+          <option value="good" selected>Good only (5+, 5, 4)</option>
+          <option value="great">5+ only</option>
+        </select></span>
+        <label class="timeline-option"><input id="timelineUnrated" type="checkbox" autocomplete="off" checked>Include unrated</label>
+        <label class="timeline-option"><input id="timelineLimit" type="checkbox" autocomplete="off"><span id="timelineLimitLabel">15 per day</span></label>
+        <span class="timeline-option"><label for="timelineOrder">Date order</label>
+        <select id="timelineOrder">
+          <option value="desc">Newest first</option>
+          <option value="asc">Oldest first</option>
+        </select></span>
+        <div class="timeline-extra">
+          <label for="timelineFilter">Filter</label>
+          <select id="timelineFilter" autocomplete="off">
+            <option value="">No extra filter</option>
+            <option value="year">Year</option>
+            <option value="camera">Camera models</option>
+            <option value="lens">Lenses</option>
+            <option value="focal">Focal lengths</option>
+            <option value="aperture">Aperture</option>
+          </select>
+          <details class="timeline-extra-options disabled" id="timelineFilterOptions">
+            <summary id="timelineFilterSummary" aria-label="Timeline filter option" aria-disabled="true" tabindex="-1">Choose a filter first</summary>
+            <div class="timeline-extra-menu">
+              <input id="timelineOptionSearch" type="search" autocomplete="off" maxlength="200" placeholder="Search options" aria-label="Search filter options">
+              <div class="timeline-extra-list" id="timelineOptionList" role="listbox" aria-label="Choose one filter option"></div>
+              <div class="timeline-extra-status" id="timelineOptionStatus" role="status" aria-live="polite"></div>
+              <button class="tool" id="timelineOptionMore" hidden>More</button>
+              <button class="tool" id="timelineOptionRetry" hidden>Try again</button>
+              <button class="tool" id="timelineOptionClear" disabled>Clear option</button>
+            </div>
+          </details>
         </div>
-      </details>
+        <button class="tool" id="timelineRefresh">Refresh</button>
+      </div>
+    </div>
+    <div class="timeline-tag-chips" id="timelineTagChips" aria-label="Selected Timeline tags"></div>
+    <div class="timeline-help" id="timelineHelp" hidden>
+      <p>Timeline and Portfolio share filters independent of Statistics. Photos can match any selected tag. With all tags allowed, the archive includes photos without tags.
+        Use <strong>Filter</strong> to choose one value, such as a year or camera model. Focal lengths use 35mm equivalents.</p>
+      <p class="timeline-help-timeline">Within each day, 5+ photos come first and bad photos come last. Each group follows capture order.
+        <strong>15 per day</strong> limits each day after filtering. <strong>Show all</strong> expands that day's matching photos.
+        <strong>Analyse day</strong> opens the whole day in Statistics.</p>
+      <p class="portfolio-option">Portfolio lays out photos in capture order. <strong>Show big pics</strong> enlarges 5+ and five-star photos.
+        With <strong>15 per day</strong> active, ratings determine which photos appear in the mosaic.</p>
     </div>
   </div>
-  <p class="timeline-help">Timeline filters are independent of Statistics. Match any selected tag; no selection means all tags.
-    Within each day, 5+ photos come first, other photos follow, and bad photos come last, after unrated.
-    Each group is ordered from earliest to latest. 15 per day limits the results after all filters;
-    Show all reveals every remaining match. Turn the limit off to show all matches automatically.
-    Portfolio uses the full width, showing 5+ first, then five stars, then all other photos, each group by capture time.
-    5+ and five-star photos preserve their proportions and show comments at the bottom of the image. Their shorter side spans three ordinary tiles plus two gaps,
-    including in short days. Ordinary photos fill the space beside them in aligned columns. Days share one mosaic with date tiles,
-    no day buttons or Show all. The daily limit shows exactly 15 photos, excluding the date tile; shorter days show all matches.
-    Choose at most one extra filter and one option; search to find more options. Focal lengths use 35mm-equivalent values.
-    Analyse day always opens the whole day in Statistics. These filters reset when the page is reloaded.</p>
   <div class="timeline-stage" id="timelineStage" aria-label="Photos by day"></div>
   <div class="timeline-footer" id="timelineFooter">
     <span id="timelineStatus" role="status" aria-live="polite"></span>
     <button class="tool" id="timelineRetry" hidden>Try again</button>
   </div>
 </main>
+<div class="photo-hover-preview" id="photoHoverPreview" aria-hidden="true" hidden>
+  <div class="photo-hover-info" id="photoHoverInfo"></div>
+</div>
 <dialog class="timeline-bulk" id="timelineBulk" aria-labelledby="timelineBulkTitle" aria-describedby="timelineBulkScope timelineBulkWarning">
   <form id="timelineBulkForm">
     <h2 id="timelineBulkTitle">Add tags</h2>
@@ -1279,7 +1306,10 @@ function applyPhotoChanges(photo, changes){
   if (tagsChanged) refreshTags(photo);
   if (commentChanged || (Object.hasOwn(changes, "comment") && photoSaves.get(photo)?.has("comment")))
     refreshComment(photo, comment);
-  if (ratingChanged || tagsChanged || commentChanged) refreshTimelineAnnotations(photo);
+  if (ratingChanged || tagsChanged || commentChanged){
+    refreshTimelineAnnotations(photo);
+    if (state.page === "statistics" && photoHover?.photo === photo) refreshPhotoHover();
+  }
   if (ratingChanged || tagsChanged || fillerChanged) invalidatePortfolioFillers(photo.id);
   if (thumbnailChanged){
     photoTimeline.sourceRatios.delete(photo.id);
@@ -2543,11 +2573,102 @@ let thumbCanceledDuringScroll = false;
 let thumbScrollPosition = 0, thumbScrollDirection = 1, timelineThumbWindow = null;
 let thumbPumpQueued = false;
 let detailPreview = null, pendingDetailThumb = null, activeDetailThumb = null;
+let photoHover = null;
 
 function thumbnailURL(photo, size){
   const url = "/api/thumb/" + photo.id + "?s=" + size;
   return photo.thumb_version ? url + "&v=" + encodeURIComponent(photo.thumb_version) : url;
 }
+
+function photoHoverText(it, showComment = true){
+  const present = value => value !== null && value !== undefined && value !== "";
+  const value = (raw, prefix = "", suffix = "") => present(raw) ? prefix + raw + suffix : "—";
+  const lines = [it.filename || "", "Taken: " + photoTakenText(it), "Camera model: " + value(it.camera)];
+  if (it.has_raw) lines.push("RAW file available");
+  if (present(it.lens)) lines.push("Lens: " + it.lens);
+  lines.push("Focal length: " + value(it.focal, "", " mm") + " · Aperture: " + value(it.fnumber, "f/") +
+    " · ISO: " + value(it.iso) + " · Shutter speed: " + value(it.shutter));
+  const tags = tagsOf(it);
+  if (tags.length) lines.push("Tags: " + tags.join(", "));
+  if (showComment && it.comment) lines.push("Comment: " + it.comment);
+  return lines.join("\n");
+}
+
+function placePhotoHover(anchor){
+  const preview = $("photoHoverPreview"), tile = anchor.getBoundingClientRect();
+  const {width, height} = preview.getBoundingClientRect();
+  const margin = 8, gap = 10;
+  const right = document.documentElement.clientWidth - margin - width;
+  const bottom = document.documentElement.clientHeight - margin - height;
+  let left = tile.right + gap, top = tile.top;
+  if (left > right){
+    left = tile.left - gap - width;
+    if (left < margin){
+      left = tile.left;
+      top = tile.bottom + gap <= bottom ? tile.bottom + gap : tile.top - gap - height;
+    }
+  }
+  preview.style.left = Math.max(margin, Math.min(left, right)) + "px";
+  preview.style.top = Math.max(margin, Math.min(top, bottom)) + "px";
+}
+
+function hidePhotoHover(){
+  if (!photoHover) return;
+  clearTimeout(photoHover.timer);
+  const {image} = photoHover;
+  photoHover = null;
+  if (image){
+    image.onload = image.onerror = null;
+    image.remove();
+    image.removeAttribute("src");
+  }
+  $("photoHoverPreview").hidden = true;
+}
+
+function refreshPhotoHover(){
+  const {anchor, photo} = photoHover;
+  if (anchor.title){ hidePhotoHover(); return; }
+  if ($("photoHoverPreview").hidden) return;
+  $("photoHoverInfo").textContent = anchor.dataset.photoTooltip ?? photoHoverText(photo);
+  placePhotoHover(anchor);
+}
+
+function startPhotoHover(anchor, photo){
+  hidePhotoHover();
+  const hover = photoHover = {anchor, photo, page:state.page};
+  hover.timer = setTimeout(() => {
+    if (!anchor.isConnected || document.hidden || state.page !== hover.page || state.shown || anchor.title){
+      hidePhotoHover(); return;
+    }
+    const image = hover.image = new Image();
+    image.alt = "";
+    loadThumbnail(image, thumbnailURL(photo, 800), async ok => {
+      if (ok){
+        try { await image.decode(); } catch { ok = false; }
+      }
+      if (photoHover !== hover) return;
+      if (!ok || !anchor.getClientRects().length){ hidePhotoHover(); return; }
+      const ratio = image.naturalWidth / image.naturalHeight;
+      image.style.width = `min(100%, ${380 * ratio}px, ${50 * ratio}vh)`;
+      const preview = $("photoHoverPreview");
+      preview.prepend(image);
+      preview.hidden = false;
+      refreshPhotoHover();
+    });
+  }, 250);
+}
+
+function bindPhotoHover(anchor, photo){
+  anchor.onpointerenter = event => {
+    if (event.pointerType === "mouse" && !anchor.title && !state.shown) startPhotoHover(anchor, photo);
+  };
+  anchor.onpointerleave = () => {
+    if (photoHover?.anchor === anchor) hidePhotoHover();
+  };
+}
+
+window.addEventListener("scroll", hidePhotoHover, {capture:true, passive:true});
+window.addEventListener("resize", hidePhotoHover);
 
 function unlinkThumb(job){
   const {queue, previous, next} = job;
@@ -2652,6 +2773,7 @@ function unqueueThumb(el){
 }
 
 function releaseThumbs(root){
+  if (photoHover && root.contains(photoHover.anchor)) hidePhotoHover();
   if (!thumbQueue.size && !activeThumbs.size) return;
   const release = el => {
     const queued = unqueueThumb(el);
@@ -2670,6 +2792,7 @@ function removeThumbTree(root){
 }
 
 function refreshPhotoThumbnails(photo){
+  if (photoHover?.photo.id === photo.id) hidePhotoHover();
   let refreshWindow = false;
   for (const el of document.querySelectorAll(`[data-thumb-pid="${photo.id}"]`)){
     const {size, virtualized, valid, loaded} = el.thumbJob;
@@ -2897,6 +3020,7 @@ function pumpDetailThumb(){
 }
 
 document.addEventListener("visibilitychange", () => {
+  if (document.hidden) hidePhotoHover();
   schedulePump();
   pumpDetailThumb();
 });
@@ -2930,7 +3054,8 @@ function renderStrip(items, version, query){
     b.innerHTML = '<span class="noimg"></span><span class="cap"></span>';
     b.querySelector(".noimg").textContent = (it.ext || "").toUpperCase();
     b.querySelector(".cap").textContent = (it.taken || "").slice(0, 10);
-    b.title = it.filename + "\n" + (it.taken || "") + (it.has_raw ? "\nRAW file available" : "");
+    b.setAttribute("aria-label", "Open photo " + it.filename);
+    bindPhotoHover(b, it);
     b.onclick = () => openDetail(it, deck);
     b.appendChild(noteIcon(it));
     b.appendChild(rawBadge(it));
@@ -2980,10 +3105,60 @@ function sharpText(it){
     (it.focus ? "  ·  " + it.focus : "");
 }
 
+function duplicateGroupControl(photo){
+  const group = document.createElement("div"); group.className = "duplicate-group";
+  const status = document.createElement("div"); status.setAttribute("role", "status");
+  const paths = document.createElement("div"); paths.className = "duplicate-paths";
+  const button = document.createElement("button"); button.className = "act2 duplicate-group-toggle";
+  button.textContent = "Show duplicate group";
+  const members = [];
+  group.append(status, paths, button);
+  button.onclick = async () => {
+    button.disabled = true;
+    status.textContent = "Loading duplicate group…";
+    try {
+      const query = new URLSearchParams({sort:"folder", offset:members.length});
+      const {data, version} = await ask("duplicate-group-" + photo.id, "/api/photos/" + photo.id + "/duplicates?" + query, true);
+      if (!group.isConnected) return;
+      if (data.total < 2){
+        paths.replaceChildren();
+        members.length = 0;
+        status.textContent = "No other copies are currently in the catalogue.";
+        button.textContent = "Show duplicate group";
+        return;
+      }
+      for (const record of data.items){
+        const index = members.length;
+        members.push({record, version});
+        const copy = document.createElement("button"); copy.className = "act2";
+        copy.textContent = record.path + (record.id === photo.id ? " (this file)" : "");
+        copy.onclick = () => {
+          const deck = members.map(({record, version}) => mergePhoto(record, version));
+          openDetail(deck[index], deck);
+        };
+        paths.appendChild(copy);
+      }
+      status.textContent = nf(data.total) + " matching files in the catalogue.";
+      button.textContent = "Show more files";
+      button.hidden = members.length >= data.total;
+    } catch (error){
+      if (group.isConnected && error.name !== "AbortError"){
+        status.textContent = error.status === 404
+          ? "Restart the PhotoStats server to load duplicate groups, then try again."
+          : requestMessage(error, "Could not load the duplicate group.");
+      }
+    } finally {
+      button.disabled = false;
+    }
+  };
+  return group;
+}
+
 /* The summary under a row. Expanded rows do not close one another: that way
    several frames can be laid out side by side and compared without losing your
    place in the list. */
 function expandRow(row, it){
+  hidePhotoHover();
   const next = row.nextElementSibling;
   if (next && next.classList.contains("lexp")){   // clicking again collapses it
     removeThumbTree(next);
@@ -2993,12 +3168,14 @@ function expandRow(row, it){
   const box = document.createElement("div");
   box.className = "lexp";
   box.innerHTML =
-    '<button class="pic" title="Open large"><span class="noimg"></span></button>' +
+    '<button class="pic"><span class="noimg"></span></button>' +
     '<div class="info"><div class="facts"></div><div class="path"></div>' +
     '<div class="tagline"></div><div class="acts2"></div></div>';
 
   const pic = box.querySelector(".pic");
   pic.querySelector(".noimg").textContent = it.ext.toUpperCase();
+  pic.setAttribute("aria-label", "Open photo " + it.filename);
+  bindPhotoHover(pic, it);
   pic.onclick = () => openDetail(it);
   const path = box.querySelector(".path");
   path.textContent = it.path;
@@ -3049,8 +3226,10 @@ function expandRow(row, it){
     line("sharpness: " + sharpText(it));
   line((it.width && it.height ? it.width + "×" + it.height + "  ·  " : "") +
        (it.size / 1048576).toFixed(1) + " MB  ·  " + nf(it.size) + " bytes");
-  if (it.dup_n > 1)
-    line(it.dup_n + " files look identical — pick \u201chas duplicates\u201d to see them together");
+  if (it.dup_n > 1){
+    line(it.dup_n + " matching files in the catalogue.");
+    facts.after(duplicateGroupControl(it));
+  }
 
   box.querySelector(".tagline").appendChild(tagControl(it));
 
@@ -3152,7 +3331,7 @@ function renderList(data, append, version, query){
     const nm = document.createElement("span");
     nm.className = "nm";
     nm.textContent = name;
-    b.querySelector(".c-name").title = name + (it.has_raw ? " · RAW file available" : "");
+    bindPhotoHover(nm, it);
     b.querySelector(".c-name").append(nm, rawBadge(it), noteIcon(it));
     // read-only here: the row is a button, and the editor belongs where there is
     // room for it — open the row or the card to change them
@@ -3200,6 +3379,7 @@ function photoTakenText(photo){
    ten random frames if from the preview strip. Flipping through the list from
    a thumbnail in the strip would jump somewhere else in the archive. */
 function openDetail(it, deck, timelineDay = null){
+  hidePhotoHover();
   it = photos.get(it.id) || mergePhoto(it);
   state.timelineDay = timelineDay;
   state.deck = deck || listItems;
@@ -3416,6 +3596,7 @@ $("veil").onclick = e => { if (e.target === $("veil")) closeDetail(); };
    only then out of the photo — closing both at once loses your place. */
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape") return;
+  if (photoHover){ hidePhotoHover(); return; }
   if (full()) toggleFull(state.shown); else closeDetail();
 });
 /* Arrows flip through the selection while a photo is open — the whole-window
@@ -5151,29 +5332,17 @@ function updateTimelineDayControls(day){
   actions.querySelector(".timeline-all-retry").hidden = !day.allError;
 }
 
-function timelinePhotoTitle(it, showComment = true){
-  const present = value => value !== null && value !== undefined && value !== "";
-  const value = (raw, prefix = "", suffix = "") => present(raw) ? prefix + raw + suffix : "—";
-  const lines = [it.filename || "", "Taken: " + photoTakenText(it), "Camera model: " + value(it.camera)];
-  if (it.has_raw) lines.push("RAW file available");
-  if (present(it.lens)) lines.push("Lens: " + it.lens);
-  lines.push("Focal length: " + value(it.focal, "", " mm") + " · Aperture: " + value(it.fnumber, "f/") +
-    " · ISO: " + value(it.iso) + " · Shutter speed: " + value(it.shutter));
-  const tags = tagsOf(it);
-  if (tags.length) lines.push("Tags: " + tags.join(", "));
-  if (showComment && it.comment) lines.push("Comment: " + it.comment);
-  return lines.join("\n");
-}
-
 function updateTimelinePhotoInfo(button, it){
   const t = photoTimeline, portfolio = t.view === "portfolio", compact = portfolio && !t.showBigPics;
   const badge = button.querySelector(".timeline-badge"), rating = !portfolio || compact ? effRating(it) : null;
   badge.textContent = !rating ? "" : rating === "great" ? "5+" : rating === "bad" ? "✗ bad" : "★".repeat(+rating);
   badge.hidden = !rating;
-  button.title = timelinePhotoTitle(it, !compact);
+  const info = button.dataset.photoTooltip = photoHoverText(it, !compact);
+  button.title = portfolio && portfolioFeatured(it) ? info : "";
   const ratingLabel = compact && rating
     ? "\nRating: " + (rating === "great" ? "5+" : rating === "bad" ? "Bad" : rating + "/5") : "";
-  button.setAttribute("aria-label", button.title + ratingLabel);
+  button.setAttribute("aria-label", info + ratingLabel);
+  if (photoHover?.anchor === button) refreshPhotoHover();
   if (portfolio){
     const caption = button.querySelector(".portfolio-caption");
     caption.textContent = portfolioFeatured(it) ? it.comment || "" : "";
@@ -5228,6 +5397,7 @@ function createTimelinePhoto(day, it){
     button.appendChild(annotations);
   }
   updateTimelinePhotoInfo(button, it);
+  bindPhotoHover(button, it);
   button.onclick = () => openTimelinePhoto(day, it.id, button);
   return button;
 }
@@ -5682,6 +5852,11 @@ function resetPhotoTimeline(reshuffle = true){
 }
 $("timelineRefresh").onclick = () => resetPhotoTimeline();
 $("timelineRetry").onclick = loadTimelineDays;
+$("timelineHelpToggle").onclick = event => {
+  const help = $("timelineHelp");
+  help.hidden = !help.hidden;
+  event.currentTarget.setAttribute("aria-expanded", String(!help.hidden));
+};
 $("portfolioShowBorders").onchange = event => {
   photoTimeline.showDayBorders = event.target.checked;
   renderPortfolioStream();
@@ -5731,6 +5906,7 @@ $("timelineOrder").onchange = () => {
 };
 
 async function openTimelinePhoto(day, id, button = null, deck = null){
+  hidePhotoHover();
   const t = photoTimeline, epoch = t.epoch, serial = day.serial;
   const current = () => epoch === t.epoch && serial === day.serial &&
     state.page === "timeline" && t.days[t.dayIndices.get(day.day)] === day;
@@ -5841,7 +6017,7 @@ function showPage(){
   // otherwise the second callback can undo the user's next scroll.
   if (state.pageShown === page) return;
   state.pageShown = page;
-  if (state.page !== page){ closeDetail(); closeTimelineBulk(); }
+  if (state.page !== page){ hidePhotoHover(); closeDetail(); closeTimelineBulk(); }
   if (state.page === "timeline" && page !== "timeline"){
     photoTimeline.scrollY = window.scrollY;
     clearTimeout(photoTimeline.resizeTimer); photoTimeline.resizeTimer = 0;
@@ -6164,11 +6340,11 @@ function load(){
       ? nf(d.dupGroups) + plural(d.dupGroups, " file", " files") + " duplicated"
       : "none found";
     $("dupRule").textContent = d.dupRule === "content signature"
-      ? "Matched by content signature — the same file is found even under " +
-        "another name. Picking \u201chas duplicates\u201d sorts the list so copies sit together."
+      ? "Matched by content signature, including files saved under different names."
       : "Matched by file name, size and capture time. Two different frames can " +
         "share a name and a size, so the capture second decides. For a stricter " +
         "answer run scan.py --hash-only and this switches to a content signature.";
+    $("dupRule").append(" Has duplicates filters the current selection. Expand a photo row and choose Show duplicate group to see its copies across folders.");
     countGroups();
   }).then(() => {
     statsRendered = state.statsLoaded = true;

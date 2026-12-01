@@ -37,7 +37,7 @@ from hashlib import blake2s, md5
 from flask import (Flask, Response, abort, g, jsonify, request, send_file,
                    send_from_directory)
 from werkzeug.exceptions import HTTPException
-from werkzeug.serving import WSGIRequestHandler
+from werkzeug.serving import BaseWSGIServer, WSGIRequestHandler
 
 import db_schema
 import dupkey
@@ -1508,8 +1508,10 @@ def api_folders():
 
 
 @app.get("/api/photos")
-def api_photos():
-    where, params = build_where()
+@app.get("/api/photos/<int:duplicate_of>/duplicates")
+def api_photos(duplicate_of=None):
+    if duplicate_of is not None and not 0 < duplicate_of < 2**63:
+        abort(400, description="Invalid photo ID.")
     # The order is taken only from this list: the value comes from the client and
     # goes straight into SQL, so it cannot be substituted as it arrives.
     field = request.args.get("sort", "taken")
@@ -1524,13 +1526,20 @@ def api_photos():
     offset = int(request.args.get("offset", 0))
     with closing(db()) as con, con:
         con.execute("BEGIN")
+        where, params = build_where(con=con)
+        if duplicate_of is not None:
+            key = dup_key("photos", con=con)
+            source_key = dup_key("source", con=con)
+            where += " AND " if where else "WHERE "
+            where += f"{key} = (SELECT {source_key} FROM visible_photos AS source WHERE source.id = ?)"
+            params.append(duplicate_of)
         total, = con.execute(f"SELECT COUNT(*) FROM visible_photos AS photos {where}", params).fetchone()
         rows = con.execute(
             f"SELECT id, path, filename, folder, taken, date_src, brand, camera, lens,"
             f" focal, focal35, iso, fnumber, shutter, exposure, width, height, size, ext, has_raw, mtime AS _thumb_mtime,"
             f" lat, lon, rating, mark, comment, {TAG_COL},"
             f" (SELECT COUNT(*) FROM visible_photos AS d"
-            f"  WHERE {dup_key('d')} = {dup_key('photos')}) AS dup_n,"
+            f"  WHERE {dup_key('d', con=con)} = {dup_key('photos', con=con)}) AS dup_n,"
             f" color, color_hex, color_share, color_center, color_center_hex,"
             f" color_center_share, brightness, contrast, chroma,"
             f" clip_hi, clip_lo, {SHARP_COLS}"
@@ -2192,7 +2201,12 @@ def main():
               "         can see every photo, its path and where it was taken, and\n"
               "         change ratings, tags and comments. Opening files is off.")
     if not args.no_browser:
-        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+        opener = threading.Timer(1.0, lambda: webbrowser.open(url))
+        opener.daemon = True
+        opener.start()
+    if os.name == "nt":
+        # On Windows SO_REUSEADDR lets a second live server bind the same address.
+        BaseWSGIServer.allow_reuse_address = False
     app.run(host=args.host, port=args.port, threaded=True,
             request_handler=TimedRequestHandler)
 

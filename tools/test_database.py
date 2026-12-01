@@ -4,6 +4,7 @@
 """Database regressions over disposable fixtures: python tools/test_database.py."""
 
 import os
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -494,6 +495,48 @@ with jobs.Job(sys.argv[1], "images"):
         self.assertEqual(response.json["total"], 4)
         counts = {item["k"]: item["v"] for item in response.json["charts"]["dup"]}
         self.assertEqual(counts, {"has duplicates": 2, "no duplicates": 1})
+
+    def test_photo_duplicate_group_can_show_copies_outside_the_folder(self):
+        with closing(schema.open_database(self.path, maintenance=False)) as con, con:
+            con.executemany(
+                "INSERT INTO photos(id, path, folder, filename, size, missing) VALUES (?, ?, ?, ?, ?, ?)", [
+                    (1, "a/copy.jpg", "a", "copy.jpg", 10, 0),
+                    (2, "b/copy.jpg", "b", "copy.jpg", 10, 0),
+                    (3, "c/renamed.jpg", "c", "renamed.jpg", 10, 0),
+                    (4, "a/solo.jpg", "a", "solo.jpg", 20, 0),
+                    (5, "off/copy.jpg", "off", "copy.jpg", 10, 1),
+                ])
+        client = app.app.test_client()
+        with patch.object(app, "DB_PATH", self.path):
+            folder = client.get("/api/photos", query_string={"folder": "a", "dup": "has duplicates"})
+            self.assertEqual([item["id"] for item in folder.json["items"]], [1])
+            group = client.get("/api/photos/1/duplicates?sort=folder")
+            self.assertEqual((group.status_code, group.json["total"]), (200, 2))
+            self.assertEqual([item["path"] for item in group.json["items"]], ["a/copy.jpg", "b/copy.jpg"])
+            page = client.get("/api/photos/1/duplicates?sort=folder&limit=1&offset=1")
+            self.assertEqual((page.json["total"], page.json["items"][0]["id"]), (2, 2))
+            self.assertEqual(client.get("/api/photos/5/duplicates").json["items"], [])
+            self.assertEqual(client.get("/api/photos/9223372036854775808/duplicates").status_code, 400)
+            with closing(schema.connect(self.path)) as con, con:
+                con.execute("UPDATE photos SET sig = CASE WHEN id IN (1,3,5) THEN 'copy-sig' ELSE 'sig-' || id END")
+            signed = client.get("/api/photos/1/duplicates?sort=folder")
+            self.assertEqual([item["id"] for item in signed.json["items"]], [1, 3])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows allows both servers to opt into sharing the port")
+    def test_windows_server_rejects_a_port_held_by_an_earlier_server(self):
+        with closing(schema.open_database(self.path, maintenance=False)):
+            pass
+        with socket.socket() as earlier:
+            earlier.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            earlier.bind(("127.0.0.1", 0))
+            earlier.listen()
+            port = earlier.getsockname()[1]
+            process = subprocess.run(
+                [sys.executable, "-B", "app.py", "--no-browser", "--db", str(self.path), "--port", str(port)],
+                cwd=Path(__file__).resolve().parents[1], capture_output=True, encoding="utf-8", errors="replace",
+                timeout=15)
+        self.assertNotEqual(process.returncode, 0, process.stdout + process.stderr)
+        self.assertIn(f"Port {port} is in use", process.stderr)
 
     def test_signature_rule_supports_legacy_schema_but_requires_photo_table(self):
         with closing(sqlite3.connect(":memory:")) as con:

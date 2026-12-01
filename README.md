@@ -74,6 +74,9 @@ Add your photo folders once and they are remembered. Then:
   selection it checks all configured folders.
 - **Open interface** — starts the server and opens the browser.
 
+The top of the launcher shows the photo count and the sizes of `photos.db` and
+the thumbnail cache (`cache/thumbs`) in MB.
+
 **Passes and the server run at the same time.** You can watch the statistics
 fill in while the analysis is still going. Stopping a pass keeps what it has
 already done and it carries on from there next time, so a long analysis can be
@@ -285,9 +288,10 @@ different frames never share the same second of capture, while copies of one
 file always do. Only a real EXIF time counts; where there is none the file date
 stands in, and a copy has its own, so those fall back to name and size.
 
-Pick *has duplicates* and the list sorts by name instead of date, so copies sit
-next to each other and you can see which path to keep. It is worked out in the
-query, so it stays right as files come and go, with no re-scan.
+Pick *has duplicates* to keep photos in the current selection that have a match
+in the catalogue. Expand a row marked `×N` and choose **Show duplicate group**
+to see the matching file paths across all folders. Click a path to open that
+photo's card.
 
 Sizes are compared byte for byte, never rounded. Watch out for the trap this
 creates on screen: two different photos can share a name and both round to the
@@ -375,6 +379,10 @@ On the right is the current selection: ten random photos from it, then a text
 list where any row expands into a thumbnail and a summary with buttons to open
 the file or show it in the file manager. The selection exports to CSV.
 
+Hover over a strip thumbnail, a filename or a thumbnail in an expanded row to
+see a larger preview of the whole photo at its original aspect ratio. The photo
+and its information appear together once the preview is ready.
+
 **The selection also exports as a bare list of paths** — *export paths as CSV*,
 one full path per line under a `Path` header, sorted by path and following
 whatever is filtered. It is a list to hand to the program that actually moves
@@ -434,9 +442,12 @@ intermediate parent directories are included to show the hierarchy.
 
 ### Photo timeline
 
-**Timeline** has its own filters, independent of Statistics. **Tags** lets you
-search and select several existing tags; a photo needs at least one selected tag.
-No tag selection includes the whole archive. Chips remove individual selections.
+**Timeline** has its own filters, independent of Statistics. View options are
+on the left and filters on the right. The controls wrap in narrower windows.
+**Help** opens the instructions below the controls. **Tags** lets you search and
+select several existing tags. A photo needs at least one selected tag.
+With all tags allowed, the archive is unfiltered by tag. Remove individual
+selections using their chips below the controls.
 **Rating** offers **Good to bad** (`5+`, `5`, `4`, `3`, `2`, `1`, `bad`),
 **Good only** (`5+`, `5`, `4`, the default) and **5+ only**. Your rating overrides
 EXIF stars. Ratings and the stable random seed determine the 15-photo highlight
@@ -524,10 +535,12 @@ focal length/aperture/ISO/shutter speed, tags and comment. Separate tag and
 comment-bubble badges at the bottom right, opposite the rating, indicate each
 annotation independently; both appear when both are present. Empty Lens, Tags and
 Comment rows are omitted; other missing shooting metadata is shown as a dash.
-Tooltip data arrives with Timeline records, with no request
-on hover; saving tags or comments updates the tooltip and badges, including cached
-days and the collapsed highlight selection. The capture date and time is the
-first item in the photo card and is also available when date tiles are hidden.
+Hover on an ordinary tile to see a larger preview of the whole photo at its
+original aspect ratio. Metadata comes with the Timeline records. The tooltip
+shows the image and metadata together once the larger image is ready. Saving
+tags or comments updates the tooltip and badges, including cached days and the
+collapsed highlight selection. The capture date and time is the first item in
+the photo card and is also available when date tiles are hidden.
 
 **Add tags** under a day's date opens a tag picker with search and new-tag entry.
 Press **OK** to add the selected tags to every photo matching the current Timeline

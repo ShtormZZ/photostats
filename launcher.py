@@ -29,6 +29,7 @@ import sqlite3
 import queue
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -42,10 +43,13 @@ import dupkey
 import rescan
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(ROOT, "photos.db")
+PHOTO_CACHE = os.path.join(ROOT, "cache", "thumbs")
 SETTINGS = os.path.join(ROOT, "settings.json")
 VENV = os.path.join(ROOT, ".venv")
 WINDOWS = sys.platform == "win32"
 PORT = 5577
+STORAGE_REFRESH_MS = 30_000
 
 # The web interface uses this palette in web/index.html.
 GROUND = "#16151A"
@@ -72,6 +76,34 @@ except ImportError:          # checked at startup rather than on import, or
 
 def nf(n):
     return f"{n:,}".replace(",", "\u2009")      # thin space between thousands
+
+
+def format_size(size):
+    if size is None:
+        return "—"
+    return f"{size / 1_000_000:,.1f} MB".replace(",", "\u2009")
+
+
+def cache_size(path):
+    size = 0
+    folders = [path]
+    while folders:
+        try:
+            with os.scandir(folders.pop()) as entries:
+                for entry in entries:
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    if stat.S_ISDIR(info.st_mode):
+                        folders.append(entry.path)
+                    elif stat.S_ISREG(info.st_mode):
+                        size += info.st_size
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+    return size
 
 
 def venv_python():
@@ -295,6 +327,8 @@ class App:
         self.out = queue.Queue()
         self.server = None
         self.ready = False
+        self.photo_total = None
+        self.storage_sizes = (None, None)
         configure_theme(root)
         root.title("photostats")
         set_window_icon(root)
@@ -307,6 +341,10 @@ class App:
         ttk.Label(head, text="stats", style="Accent.Brand.TLabel").pack(side="left")
         self.setup_state = ttk.Label(head, text="checking the environment…", style="Muted.TLabel")
         self.setup_state.pack(side="right")
+
+        self.archive_summary = ttk.Label(root, wraplength=680, justify="left")
+        self.archive_summary.pack(fill="x", padx=14, pady=(0, 3))
+        self.refresh_archive_summary()
 
         # The main hint. The notes under the buttons say what each one does, but
         # what leaves people at a loss is a different question — which one to press
@@ -348,7 +386,7 @@ class App:
              "enough on its own — everything except colour works after this.",
              self.args_exif),
             ("images", "Analyse images",
-             "(Optional) Opens every photo to work out its colour, brightness and contrast. "
+             "(Optional) Opens every photo to work out its colour, brightness, contrast and sharpness. "
              "Slow: hours on a large archive. You can stop it and carry on later.",
              lambda: [venv_python(), "scan.py", "--colors-only"]),
             ("sign", "Sign files",
@@ -412,6 +450,7 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.after(60, self.drain)
         root.after(200, self.tick)
+        root.after_idle(self.refresh_storage)
         threading.Thread(target=self.prepare, daemon=True).start()
 
     # ---------- settings ----------
@@ -451,7 +490,7 @@ class App:
     def db_state(self):
         """What is already done, read off the database itself. Read directly:
         sqlite3 is in the standard library, no environment needed for this."""
-        path = os.path.join(ROOT, "photos.db")
+        path = DB_PATH
         if not os.path.exists(path):
             return {"total": 0}
         try:
@@ -474,12 +513,31 @@ class App:
         except sqlite3.Error:
             return None          # busy being written to — keep the previous hint
 
+    def refresh_archive_summary(self):
+        total = "—" if self.photo_total is None else nf(self.photo_total)
+        database, cache = map(format_size, self.storage_sizes)
+        self.archive_summary.config(text=f"{total} photos · Database {database} · Photo cache {cache}")
+
+    def refresh_storage(self):
+        def measure():
+            try:
+                database = os.path.getsize(DB_PATH)
+            except FileNotFoundError:
+                database = 0
+            except OSError:
+                database = None
+            self.out.put(("storage", (database, cache_size(PHOTO_CACHE))))
+
+        threading.Thread(target=measure, daemon=True).start()
+
     def refresh_hint(self):
         st = self.db_state()
         if st is None:
             return
         has_folders = self.folders.size() > 0
         total = st.get("total", 0)
+        self.photo_total = total
+        self.refresh_archive_summary()
 
         if not self.ready:
             text = "Setting things up. The buttons wake up when it is done."
@@ -489,15 +547,13 @@ class App:
         elif not total:
             text = "Nothing scanned yet — press Read EXIF."
         elif st["no_images"] == total:
-            text = (f"{nf(total)} photos are in. Press Open interface to look at "
-                    f"them. Colour and light stay empty until you run Analyse "
-                    f"images, which takes a while.")
+            text = ("Press Open interface to look at your photos. Colour and light "
+                    "stay empty until you run Analyse images, which takes a while.")
         elif st["no_images"]:
-            text = (f"{nf(total)} photos, {nf(st['no_images'])} still without "
-                    f"image analysis. Everything works meanwhile; run Analyse "
-                    f"images again to carry on.")
+            text = (f"{nf(st['no_images'])} photos still need image analysis. "
+                    "Everything works meanwhile. Run Analyse images again to carry on.")
         else:
-            text = f"{nf(total)} photos, everything analysed. Open interface."
+            text = "All photos analysed. Open interface."
         self.next_step.config(text=text)
 
         for key, left in (("images", st.get("no_images")), ("sign", st.get("no_sig"))):
@@ -584,7 +640,7 @@ class App:
         folder is not saved into the settings — it would otherwise end up in the
         next EXIF pass, which is exactly what the check is there to prevent.
         """
-        if not os.path.exists(os.path.join(ROOT, "photos.db")):
+        if not os.path.exists(DB_PATH):
             messagebox.showinfo(
                 "Nothing to compare with",
                 "The archive is empty. Read EXIF from your own folders first — "
@@ -604,7 +660,7 @@ class App:
         selected = self.folders.curselection()
         folders = ([self.folders.get(i) for i in selected] if selected
                    else list(self.folders.get(0, "end")))
-        if not folders or not os.path.isfile(os.path.join(ROOT, "photos.db")):
+        if not folders or not os.path.isfile(DB_PATH):
             messagebox.showinfo("Rescan folders", "Configure your folders and run Read EXIF first.")
             return None
         self.rescan_dir = tempfile.TemporaryDirectory(prefix=".photostats-rescan-")
@@ -755,6 +811,15 @@ class App:
                     self.lan.set(False)
                     self.lan_changed()
                     host = "127.0.0.1"
+            try:
+                probe = socket.create_connection((host, PORT), timeout=.25)
+            except OSError:
+                pass
+            else:
+                probe.close()
+                self.srv_state.config(text=f"port {PORT} is already in use")
+                self.log("Stop the server that is using this address before opening another instance.")
+                return
             self.url = f"http://{host}:{PORT}/"
             self.log("\n$ app.py\n")
             self.server = spawn([venv_python(), "app.py", "--no-browser",
@@ -827,6 +892,10 @@ class App:
                 elif kind == "ready":
                     self.set_ready(payload == "environment ready", payload)
                     self.refresh_hint()
+                elif kind == "storage":
+                    self.storage_sizes = payload
+                    self.refresh_archive_summary()
+                    self.root.after(STORAGE_REFRESH_MS, self.refresh_storage)
                 elif kind == "server":
                     self.srv_state.config(text=payload)
                     if "stopped" in payload or "did not" in payload:

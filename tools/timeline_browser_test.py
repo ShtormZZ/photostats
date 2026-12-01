@@ -85,6 +85,30 @@ SCRIPT = r"""
   const ids = items => items.map(it => it.id);
   const inCaptureOrder = items => JSON.stringify(ids(items)) === JSON.stringify(ids(captureOrder(items)));
   const portfolioOptions = () => ["portfolioShowBorders", "portfolioShowDates", "portfolioShowBigPics"].map($);
+  const toolbarOnOneLine = () => {
+    const controls = document.querySelectorAll(".timeline-view-controls > *, .timeline-filters > :not(.timeline-extra), .timeline-extra > *");
+    const boxes = [...controls].filter(el => el.getClientRects().length).map(el => el.getBoundingClientRect());
+    return Math.max(...boxes.map(box => box.top)) < Math.min(...boxes.map(box => box.bottom));
+  };
+  const hoverPreview = $("photoHoverPreview");
+  const hoverPointer = (button, type) => button.dispatchEvent(new PointerEvent(type, {pointerType:"mouse"}));
+  const hoverPhoto = async button => {
+    await wait(() => !photoTimeline.frame && !thumbScrollTimer, "tile settled before hover");
+    hoverPointer(button, "pointerenter");
+    await wait(() => !hoverPreview.hidden && hoverPreview.querySelector("img")?.naturalWidth, "hover preview loaded");
+    return hoverPreview.querySelector("img");
+  };
+  const previewFits = () => {
+    const box = hoverPreview.getBoundingClientRect();
+    return box.left >= 0 && box.top >= 0 &&
+      box.right <= document.documentElement.clientWidth + 1 && box.bottom <= document.documentElement.clientHeight + 1;
+  };
+  const previewShowsPhoto = (button, image, photo = photos.get(Number(button.dataset.pid))) => {
+    const rect = image.getBoundingClientRect(), tile = button.getBoundingClientRect();
+    return image.currentSrc === new URL(thumbnailURL(photo, 800), location.href).href &&
+      Math.abs(rect.width / rect.height - image.naturalWidth / image.naturalHeight) < .01 &&
+      (rect.width > tile.width || rect.height > tile.height) && previewFits();
+  };
   const cardTaken = () => {
     const label = $("detail").querySelector("dl > :first-child"), value = label?.nextElementSibling;
     return label?.textContent === "Taken" && value?.getClientRects().length ? value.textContent : null;
@@ -140,6 +164,7 @@ SCRIPT = r"""
       check("Reload clears the extra filter and its option", !photoTimeline.extraType && !photoTimeline.extraValue &&
         $("timelineFilter").value === "" && $("timelineFilterSummary").getAttribute("aria-disabled") === "true");
       check("Reload turns all Portfolio display options off", portfolioOptions().every(input => !input.checked));
+      check("Reload collapses Help", $("timelineHelp").hidden && $("timelineHelpToggle").getAttribute("aria-expanded") === "false");
       check("No horizontal overflow", document.documentElement.scrollWidth <= innerWidth + 1);
       return finish({ok:true, checks, errors:window.timelineTestErrors});
     }
@@ -147,6 +172,20 @@ SCRIPT = r"""
       photoTimeline.days.every(day => day.expanded));
     check("Show all is hidden without a daily limit", [...document.querySelectorAll(".timeline-toggle-all")].every(b => b.hidden));
     check("No horizontal overflow", document.documentElement.scrollWidth <= innerWidth + 1);
+    const toolbar = document.querySelector(".timeline-controls"), help = $("timelineHelp"), helpButton = $("timelineHelpToggle");
+    check("Filters sit to the right of the view controls",
+      !!$("timelineFilter").closest(".timeline-filters") &&
+      Math.abs($("timelineRefresh").getBoundingClientRect().right - toolbar.getBoundingClientRect().right) < 1);
+    check("The toolbar stays within the scrollbar gutter", toolbar.getBoundingClientRect().right <= document.documentElement.clientWidth + 1);
+    if (innerWidth >= 1440) check("The wide Timeline toolbar fits on one line", toolbarOnOneLine());
+    if (innerWidth <= 360) check("Timeline controls wrap on a narrow screen", !toolbarOnOneLine());
+    check("Help starts collapsed", help.hidden && !help.getClientRects().length && helpButton.getAttribute("aria-expanded") === "false");
+    helpButton.click();
+    check("Help expands below the controls with Timeline instructions", helpButton.getAttribute("aria-expanded") === "true" &&
+      help.getBoundingClientRect().top >= toolbar.getBoundingClientRect().bottom &&
+      !!help.querySelector(".timeline-help-timeline").getClientRects().length);
+    helpButton.click();
+    check("Help can be collapsed again", help.hidden && helpButton.getAttribute("aria-expanded") === "false");
 
     check("Initial scanner failure leaves Timeline usable and schedules a retry",
       !$("job").hidden && $("job").textContent.includes("Scanner status unavailable") &&
@@ -259,9 +298,29 @@ SCRIPT = r"""
     };
     await loadStrip();
     check("List and random responses share one photo record", stripItems[0] === shared && photos.get(shared.id) === shared);
+    const sharedRow = photoNodes(".c-tags", shared.id)[0].closest(".lrow");
+    const stripThumb = $("strip").querySelector(".cell");
+    const stripPreview = await hoverPhoto(stripThumb);
+    check("Selection strip thumbnails show a larger photo in its original aspect ratio",
+      previewShowsPhoto(stripThumb, stripPreview, shared) &&
+      $("photoHoverInfo").textContent.startsWith(shared.filename + "\nTaken: "));
+    stripThumb.closest(".right").dispatchEvent(new Event("scroll"));
+    check("Scrolling Selection dismisses the preview", hoverPreview.hidden && !hoverPreview.querySelector("img"));
+    const filename = sharedRow.querySelector(".nm");
+    const filenamePreview = await hoverPhoto(filename);
+    check("Hovering the filename previews the photo without expanding the row",
+      previewShowsPhoto(filename, filenamePreview, shared) && !sharedRow.classList.contains("open"));
+    sharedRow.click();
+    check("Clicking the filename still expands the row and dismisses the preview", sharedRow.classList.contains("open") && hoverPreview.hidden);
+    const expandedThumb = sharedRow.nextElementSibling.querySelector(".pic");
+    const expandedHoverImage = await hoverPhoto(expandedThumb);
+    check("Expanded Selection thumbnails use the same larger preview", previewShowsPhoto(expandedThumb, expandedHoverImage, shared));
+    expandedThumb.click();
+    check("Clicking an expanded thumbnail opens the card and dismisses the preview", state.shown === shared && hoverPreview.hidden);
+    closeDetail();
+    sharedRow.click();
     $("strip").querySelector(".rate .great").click();
     await wait(() => heldMark, "rating write held");
-    const sharedRow = photoNodes(".c-tags", shared.id)[0].closest(".lrow");
     sharedRow.click(); sharedRow.nextElementSibling.querySelector(".pic").click();
     check("Opening the list card during a rating save shows the same photo and busy state",
       state.shown === shared && !!$("detail").querySelector(".rate.busy"));
@@ -385,6 +444,43 @@ SCRIPT = r"""
     renderFolders({items:[]});
     check("Replacing the photo list with folders releases its pending preview",
       !beforeFolders.isConnected && !thumbQueue.has(beforeFolders));
+    const beforeDuplicateFilters = state.filters;
+    state.filters = {...state.filters, folder:["folder-with-source"]};
+    renderList({items:[{...pairedSelection, dup_n:2}], total:1}, false);
+    $("list").querySelector(".lrow").click();
+    const duplicateControl = $("list").querySelector(".duplicate-group");
+    const duplicateFetch = window.fetch;
+    let duplicateQuery, duplicateRouteReady = false;
+    window.fetch = (url, options) => {
+      const request = new URL(url, location.origin);
+      if (request.pathname === "/api/photos/" + pairedSelection.id + "/duplicates"){
+        duplicateQuery = request.searchParams;
+        if (!duplicateRouteReady) return Promise.resolve(Response.json({error:"Not found"}, {status:404}));
+        return Promise.resolve(Response.json({total:2, items:[pairedSelection, unpairedSelection]}));
+      }
+      return duplicateFetch.call(window, url, options);
+    };
+    try {
+      duplicateControl.querySelector(".duplicate-group-toggle").click();
+      await wait(() => duplicateControl.querySelector('[role="status"]').textContent.includes("Restart the PhotoStats server"),
+        "duplicate group explains how to recover from an older server");
+      check("A missing duplicate route asks to restart the server", !duplicateControl.querySelector(".duplicate-group-toggle").disabled);
+      duplicateRouteReady = true;
+      duplicateControl.querySelector(".duplicate-group-toggle").click();
+      await wait(() => duplicateControl.querySelectorAll(".duplicate-paths button").length === 2, "duplicate paths");
+      const links = [...duplicateControl.querySelectorAll(".duplicate-paths button")];
+      check("An expanded row can show a duplicate group across folders",
+        !duplicateQuery.has("folder") &&
+        links[0].textContent === pairedSelection.path + " (this file)" &&
+        links[1].textContent === unpairedSelection.path && state.filters.folder[0] === "folder-with-source");
+      links[1].click();
+      check("A file in the duplicate group opens in the photo card",
+        state.shown.id === unpairedSelection.id && state.deck.length === 2);
+      closeDetail();
+    } finally {
+      window.fetch = duplicateFetch;
+      state.filters = beforeDuplicateFilters;
+    }
     renderList(selection, false);
 
     change("timelineUnrated", false); await settled();
@@ -401,18 +497,19 @@ SCRIPT = r"""
     let row = await revealDay(large);
     const previewPhoto = large.items[0];
     const previewButton = [...row.photoNodes.values()].find(button => button.dataset.pid === String(previewPhoto.id));
+    const previewInfo = previewButton.dataset.photoTooltip;
     check("Highlight tooltip has shooting metadata and only present annotation rows",
-      previewButton.title.split("\n").length === 4 + Number(!!previewPhoto.has_raw) + Number(!!previewPhoto.lens) + Number(tagsOf(previewPhoto).length > 0) + Number(!!previewPhoto.comment) &&
-      previewButton.title.split("\n").includes("Taken: " + previewPhoto.taken) &&
-      previewButton.title.includes("Camera model: ") && previewButton.title.includes("\nLens: ") === !!previewPhoto.lens &&
-      previewButton.title.includes("Focal length: ") && previewButton.title.includes(" · Aperture: ") &&
-      previewButton.title.includes(" · ISO: ") && previewButton.title.includes(" · Shutter speed: ") &&
-      previewButton.title.includes("\nTags: ") === (tagsOf(previewPhoto).length > 0) &&
-      previewButton.title.includes("\nComment: ") === !!previewPhoto.comment);
+      previewInfo.split("\n").length === 4 + Number(!!previewPhoto.has_raw) + Number(!!previewPhoto.lens) + Number(tagsOf(previewPhoto).length > 0) + Number(!!previewPhoto.comment) &&
+      previewInfo.split("\n").includes("Taken: " + previewPhoto.taken) &&
+      previewInfo.includes("Camera model: ") && previewInfo.includes("\nLens: ") === !!previewPhoto.lens &&
+      previewInfo.includes("Focal length: ") && previewInfo.includes(" · Aperture: ") &&
+      previewInfo.includes(" · ISO: ") && previewInfo.includes(" · Shutter speed: ") &&
+      previewInfo.includes("\nTags: ") === (tagsOf(previewPhoto).length > 0) &&
+      previewInfo.includes("\nComment: ") === !!previewPhoto.comment);
     check("Timeline badges and tooltips report RAW companions", [...row.photoNodes.values()].every(button => {
       const photo = large.items.find(it => String(it.id) === button.dataset.pid);
       return button.querySelector(".raw-badge").hidden === !photo.has_raw &&
-        button.title.includes("RAW file available") === !!photo.has_raw;
+        button.dataset.photoTooltip.includes("RAW file available") === !!photo.has_raw;
     }));
     check("Rated-only offers Show all", !row.querySelector(".timeline-toggle-all").hidden);
     row.querySelector(".timeline-toggle-all").click(); await settled();
@@ -533,6 +630,7 @@ SCRIPT = r"""
     const card = state.shown;
     const thumb = () => [...photoTimeline.mounted.get(paused.day).photoNodes.values()]
       .find(button => button.dataset.pid === String(card.id));
+    const info = () => thumb().dataset.photoTooltip;
     const writeTags = async list => {
       saveTags(card, list);
       await wait(() => JSON.stringify(tagsOf(card)) === JSON.stringify(list) && !photoTimeline.updating.size, "tags saved");
@@ -541,31 +639,22 @@ SCRIPT = r"""
     const writeComment = async text => {
       saveComment(card, text);
       await wait(() => (card.comment || "") === text && (text
-        ? thumb().title.endsWith("Comment: " + text) : !thumb().title.includes("\nComment: ")), "comment saved");
+        ? info().endsWith("Comment: " + text) : !info().includes("\nComment: ")), "comment saved");
     };
-    const lines = thumb().title.split("\n").filter(line => line !== "RAW file available");
+    const lines = info().split("\n").filter(line => line !== "RAW file available");
     check("Tooltip shows real metadata values with settings on one line", lines[0] === card.filename && lines[1] === "Taken: " + card.taken &&
       lines[2] === "Camera model: " + card.camera && lines[3] === "Lens: " + card.lens &&
       lines[4] === "Focal length: " + card.focal + " mm · Aperture: f/" + card.fnumber +
         " · ISO: 400 · Shutter speed: 1/125");
-    let hoverRequests = 0;
-    const hoverFetch = window.fetch.bind(window);
-    window.fetch = (url, options) => {
-      if (String(url).startsWith("/api/timeline")) hoverRequests++;
-      return hoverFetch(url, options);
-    };
-    thumb().dispatchEvent(new MouseEvent("mouseover", {bubbles:true})); await delay(50);
-    window.fetch = hoverFetch;
-    check("Hover needs no additional Timeline request", hoverRequests === 0);
     await writeTags([]); await writeComment("");
     check("Both annotation badges are hidden without tags or comment", thumb().querySelector(".timeline-tags-badge").hidden &&
       thumb().querySelector(".timeline-comment-badge").hidden && thumb().querySelector(".timeline-annotations").hidden &&
-      !thumb().title.includes("\nTags: ") && !thumb().title.includes("\nComment: ") &&
-      thumb().title.split("\n").length === 5 + Number(!!card.has_raw));
+      !info().includes("\nTags: ") && !info().includes("\nComment: ") &&
+      info().split("\n").length === 5 + Number(!!card.has_raw));
     await writeTags(["kids"]);
     check("Tags alone show only the tag badge and update the tooltip", !thumb().querySelector(".timeline-tags-badge").hidden &&
       thumb().querySelector(".timeline-comment-badge").hidden &&
-      thumb().title.endsWith("\nTags: kids") && !thumb().title.includes("\nComment: "));
+      info().endsWith("\nTags: kids") && !info().includes("\nComment: "));
     const indicator = thumb().querySelector(".timeline-tags-badge").getBoundingClientRect();
     const ratingBadge = thumb().querySelector(".timeline-badge").getBoundingClientRect();
     const tile = thumb().getBoundingClientRect();
@@ -575,11 +664,11 @@ SCRIPT = r"""
     await writeComment('Note <b> & "quoted"');
     check("Comment alone shows only the comment badge and remains plain text", !thumb().querySelector(".timeline-comment-badge").hidden &&
       thumb().querySelector(".timeline-tags-badge").hidden &&
-      thumb().title.endsWith('Comment: Note <b> & "quoted"') && !thumb().title.includes("\nTags: ") && !thumb().querySelector("b"));
+      info().endsWith('Comment: Note <b> & "quoted"') && !info().includes("\nTags: ") && !thumb().querySelector("b"));
     await writeTags(["kids"]);
     check("Tags and comment show two distinct badges", thumb().querySelectorAll(".timeline-annotation:not([hidden])").length === 2 &&
       thumb().querySelector(".timeline-tags-badge").innerHTML !== thumb().querySelector(".timeline-comment-badge").innerHTML &&
-      thumb().title.includes('\nTags: kids\nComment: Note <b> & "quoted"'));
+      info().includes('\nTags: kids\nComment: Note <b> & "quoted"'));
     const tagBox = thumb().querySelector(".timeline-tags-badge").getBoundingClientRect();
     const commentBox = thumb().querySelector(".timeline-comment-badge").getBoundingClientRect();
     check("Both badges fit side by side without covering the rating", tagBox.right < commentBox.left &&
@@ -593,6 +682,44 @@ SCRIPT = r"""
     smallest.remove();
     await writeComment(originalComment); await writeTags(originalTags);
     closeDetail();
+    row = await revealDay(paused);
+    const hoverTile = [...row.photoNodes.values()].find(button => Number(button.dataset.pid) % 3 === 1);
+    hoverPointer(hoverTile, "pointerenter");
+    hoverPointer(hoverTile, "pointerleave");
+    await delay(300);
+    check("Passing over a Timeline tile does not open a preview", hoverPreview.hidden && !hoverPreview.querySelector("img"));
+    let hoverRequests = 0;
+    const hoverFetch = window.fetch;
+    window.fetch = (url, options) => {
+      if (String(url).startsWith("/api/timeline")) hoverRequests++;
+      return hoverFetch.call(window, url, options);
+    };
+    const hoverURL = thumbnailURL(photos.get(Number(hoverTile.dataset.pid)), 800);
+    const loadHoverImage = loadThumbnail;
+    let finishHoverImage;
+    loadThumbnail = (image, url, done) => {
+      if (url === hoverURL) finishHoverImage = () => loadHoverImage(image, url, done);
+      else loadHoverImage(image, url, done);
+    };
+    try {
+      await wait(() => !photoTimeline.frame && !thumbScrollTimer, "tile settled before hover");
+      hoverPointer(hoverTile, "pointerenter");
+      await wait(() => finishHoverImage, "hover photo requested");
+      check("The hover preview stays hidden while the photo is loading",
+        hoverPreview.hidden && !hoverPreview.getClientRects().length);
+      finishHoverImage();
+      await wait(() => !hoverPreview.hidden && hoverPreview.querySelector("img")?.naturalWidth, "hover preview loaded");
+      const portrait = hoverPreview.querySelector("img");
+      check("Timeline hover shows the current metadata and a larger uncropped portrait",
+        !hoverTile.title && $("photoHoverInfo").textContent === hoverTile.dataset.photoTooltip &&
+        portrait.naturalHeight > portrait.naturalWidth && previewShowsPhoto(hoverTile, portrait));
+    } finally {
+      loadThumbnail = loadHoverImage;
+      window.fetch = hoverFetch;
+    }
+    check("Hover needs no additional Timeline metadata request", hoverRequests === 0);
+    document.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true}));
+    check("Escape dismisses the hover preview", hoverPreview.hidden && !hoverPreview.querySelector("img"));
     change("timelineRating", "good"); change("timelineUnrated", false); await settled();
 
     $("timelineTags").open = true;
@@ -601,8 +728,9 @@ SCRIPT = r"""
       document.querySelector(".timeline-tag-menu").getBoundingClientRect().left >= 0);
     $("timelineTagOptions").querySelector('input[value="kids"]').click(); await settled();
     $("timelineTagOptions").querySelector('input[value="море"]').click(); await settled();
-    check("Tags select any and render removable chips", photoTimeline.tags.length === 2 &&
-      $("timelineTagChips").children.length === 2 && new URL(timelineURL(), location.origin).searchParams.getAll("tag").length === 2);
+    check("Tags select any and render removable chips below the controls", photoTimeline.tags.length === 2 &&
+      $("timelineTagChips").children.length === 2 && new URL(timelineURL(), location.origin).searchParams.getAll("tag").length === 2 &&
+      $("timelineTagChips").getBoundingClientRect().top >= toolbar.getBoundingClientRect().bottom);
     $("timelineTagSearch").value = "мор"; $("timelineTagSearch").dispatchEvent(new Event("input"));
     await wait(() => $("timelineTagOptions").children.length === 1 &&
       $("timelineTagOptions").querySelector('input[value="море"]'), "tag search");
@@ -695,8 +823,10 @@ SCRIPT = r"""
     };
     await field("camera");
     check("Long option lists load thirty at a time", timelineOptions.items.length === 30 && timelineOptions.next === 30);
+    const optionMenu = document.querySelector(".timeline-extra-menu").getBoundingClientRect();
     check("Option popup fits narrow and wide viewports", document.documentElement.scrollWidth <= innerWidth + 1 &&
-      document.querySelector(".timeline-extra-menu").getBoundingClientRect().left >= 0);
+      optionMenu.left >= 0 && optionMenu.right <= document.documentElement.clientWidth + 1 &&
+      optionMenu.top >= $("timelineFilterSummary").getBoundingClientRect().bottom - 1);
     $("timelineOptionMore").click();
     await wait(() => !timelineOptions.loading && timelineOptions.items.length === 60, "more camera options");
     check("More options have no duplicates", new Set(timelineOptions.items.map(item => item.k)).size === 60);
@@ -846,7 +976,7 @@ SCRIPT = r"""
     const updatedBulk = photoTimeline.days.find(day => day.day === bulkDay.day);
     row = await revealDay(updatedBulk);
     check("Bulk save refreshes thumbnail tags and badges", [...row.photoNodes.values()].every(button =>
-      button.title.includes("Tags: base, newbulk") && !button.querySelector(".timeline-tags-badge").hidden));
+      button.dataset.photoTooltip.includes("Tags: base, newbulk") && !button.querySelector(".timeline-tags-badge").hidden));
     row.querySelector(".timeline-toggle-all").click();
     await wait(() => updatedBulk.allNext === null && !updatedBulk.allLoading, "tagged day expanded");
     check("Show all contains all bulk-tagged matches", updatedBulk.allItems.length === 24 &&
@@ -942,7 +1072,7 @@ SCRIPT = r"""
     await wait(() => !$("timelineBulk").open && !photoTimeline.updating.size, "unlimited removal saved"); await settled();
     removalDay = photoTimeline.days.find(day => day.day === bulkDay.day); row = await revealDay(removalDay);
     check("Removal refreshes badges and tooltips on matching photos", [...row.photoNodes.values()].every(button =>
-      button.querySelector(".timeline-tags-badge").hidden && !button.title.includes("\nTags:")));
+      button.querySelector(".timeline-tags-badge").hidden && !button.dataset.photoTooltip.includes("\nTags:")));
     row.querySelector(".timeline-remove-tags").click(); await wait(() => timelineBulk.preview, "empty removal list");
     check("Untagged matches show an empty state and cannot submit", !timelineBulk.available.length &&
       $("timelineBulkStatus").textContent === "No tags on matching photos." && $("timelineBulkOK").disabled);
@@ -955,6 +1085,12 @@ SCRIPT = r"""
     const timelineTileWidth = row.querySelector(".timeline-photo[data-pid]").getBoundingClientRect().width;
     check("The Portfolio toggles are hidden in Timeline", portfolioOptions().every(input => !input.getClientRects().length));
     change("timelineView", "portfolio"); await settled();
+    if (innerWidth >= 1920) check("The wide Portfolio toolbar fits on one line", toolbarOnOneLine());
+    helpButton.click();
+    check("Help shows Portfolio instructions in Portfolio", helpButton.getAttribute("aria-expanded") === "true" &&
+      !!help.querySelector(".portfolio-option").getClientRects().length &&
+      !help.querySelector(".timeline-help-timeline").getClientRects().length);
+    helpButton.click();
     row = await revealDay(portfolioDay);
     const defaultPortfolio = photoTimeline.portfolioStream;
     check("Portfolio starts with all display options unchecked and only ordinary photos visible",
@@ -966,7 +1102,14 @@ SCRIPT = r"""
       !!row.querySelector(".timeline-badge:not([hidden])"));
     const defaultThumb = row.querySelector(".timeline-photo[data-pid]");
     check("The default Portfolio grid shows the capture timestamp in the tooltip",
-      defaultThumb.title.split("\n").includes("Taken: " + photos.get(Number(defaultThumb.dataset.pid)).taken));
+      defaultThumb.dataset.photoTooltip.split("\n").includes("Taken: " + photos.get(Number(defaultThumb.dataset.pid)).taken));
+    const compactHoverTile = [...row.photoNodes.values()].find(button => Number(button.dataset.pid) % 3 === 2);
+    const landscape = await hoverPhoto(compactHoverTile);
+    check("Compact Portfolio hover shows the full landscape and existing text",
+      landscape.naturalWidth > landscape.naturalHeight && previewShowsPhoto(compactHoverTile, landscape) &&
+      $("photoHoverInfo").textContent === compactHoverTile.dataset.photoTooltip);
+    hoverPointer(compactHoverTile, "pointerleave");
+    check("Moving away closes the Portfolio preview", hoverPreview.hidden && !hoverPreview.querySelector("img"));
     for (const input of portfolioOptions()) change(input.id, true);
     await settled();
     row = await revealDay(portfolioDay);
@@ -975,6 +1118,13 @@ SCRIPT = r"""
     check("Portfolio loads its thumbnails when switching views with an idle queue", portfolioThumbnails.length > 0 &&
       portfolioThumbnails.every(button => button.querySelector(".thumb-image")?.naturalWidth &&
         getComputedStyle(button.querySelector(".noimg")).display === "none"));
+    const ordinaryHoverTile = portfolioThumbnails.find(button => button.thumbJob.size === 200);
+    const largeHoverTile = portfolioThumbnails.find(button => button.thumbJob.size === 800);
+    check("Large Portfolio tiles retain the text-only tooltip",
+      !!largeHoverTile?.title && largeHoverTile.title === largeHoverTile.dataset.photoTooltip);
+    const ordinaryPreview = await hoverPhoto(ordinaryHoverTile);
+    check("Ordinary Portfolio tiles still show a larger preview alongside large tiles", previewShowsPhoto(ordinaryHoverTile, ordinaryPreview));
+    hoverPointer(ordinaryHoverTile, "pointerleave");
     const inPortfolioOrder = items => JSON.stringify(ids(items)) === JSON.stringify(ids(byTime(items)));
     const spanOverlap = (a, sizeA, b, sizeB) => Math.min(a + sizeA, b + sizeB) - Math.max(a, b);
     const tileNeighbors = (a, b, gap) =>
@@ -1111,7 +1261,7 @@ SCRIPT = r"""
     const datePhoto = portfolioDay.allItems[0];
     const photoButton = () => photoTimeline.mounted.get(portfolioDay.day)?.photoNodes.get(0);
     const takenLine = "Taken: " + datePhoto.taken;
-    const dateInTitle = () => photoButton()?.title.split("\n").includes(takenLine);
+    const dateInTitle = () => photoButton()?.dataset.photoTooltip.split("\n").includes(takenLine);
     change("portfolioShowBorders", false);
     check("Hiding day borders keeps the date tiles and photo dates visible",
       !$("portfolioOutlines") && hasDateTiles() && dateInTitle() && photoTimeline.portfolioStream === portfolioLayout);
@@ -1564,7 +1714,7 @@ SCRIPT = r"""
       }));
     check("The uniform grid uses small previews and omits comments from tiles and tooltips",
       [...row.photoNodes.values()].every(button => button.thumbJob.size === 200 &&
-        button.querySelector(".portfolio-caption").hidden && !button.title.includes("\nComment: ")));
+        button.querySelector(".portfolio-caption").hidden && !button.dataset.photoTooltip.includes("\nComment: ")));
     await openTimelinePhoto(portfolioDay, featured.id);
     check("The uniform grid preserves the editable comment and capture-order navigation in the card",
       $("detail").querySelector(".notebox textarea").value === note && inPortfolioOrder(state.deck));
@@ -2336,6 +2486,8 @@ THUMB_CACHE_SCRIPT = r"""
       return last !== undefined && !activeThumbs.size && !photoTimeline.layoutFrame &&
         buttons.every(button => button.classList.contains("in") && versionIn(button.thumbJob.url));
     }, "real Portfolio thumbnails paint");
+    if (document.documentElement.scrollWidth > document.documentElement.clientWidth + 1)
+      throw new Error("Portfolio overflows the viewport horizontally");
     return {first, last, urls:tiles().map(button => button.thumbJob.url).sort()};
   })();
 

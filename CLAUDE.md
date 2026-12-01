@@ -110,9 +110,13 @@ navigation. Keep highlight selection separate from display order. Expanded days
 collect lightweight metadata in batches before revealing their globally sorted
 photos; loading pauses for unmounted/collapsed days. Do not sort only each batch
 or put the original highlights ahead of earlier photos in a full day.
-Thumbnail records include tooltip fields (camera/lens, exposure settings, tags,
-comment), but no paths, coordinates or image-analysis metrics. Tooltips must not
-fetch per hover. Keep annotation badges/tooltips in sync in highlights, full-day
+Thumbnail records include tooltip fields (camera/lens, exposure settings, tags
+and comment) and omit paths, coordinates and image-analysis metrics. Hover uses
+those fields directly. Ordinary tiles in Timeline and Portfolio load a versioned
+800-pixel preview after a short hover. Reveal and position the tooltip with the
+decoded image and metadata together, preserving the image's intrinsic aspect
+ratio. Statistics shares this preview on strip thumbnails, filenames and
+expanded row thumbnails. Keep annotation badges/tooltips in sync in highlights, full-day
 caches and mounted nodes after saves; comment edits need no day reload.
 One optional extra dimension/value (year, camera, lens, focal or aperture range)
 lives in the same state and predicate. `/api/timeline/options` returns bounded

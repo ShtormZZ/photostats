@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.18.1] — 2026-12-01
+
+- Timeline, Portfolio and Statistics show larger, uncropped hover previews with
+  the photo's metadata. In Statistics, use a thumbnail in the strip, a filename
+  or the thumbnail in an expanded row. The preview appears after the image is
+  ready, with the photo and metadata together.
+- Timeline and Portfolio put the extra filter on the right of the toolbar.
+  Controls wrap on narrower screens, selected tags stay below the controls,
+  and **Help** starts collapsed.
+- The launcher shows the photo count, database size and thumbnail-cache size.
+  Storage sizes refresh in the background.
+- **Show duplicate group** in an expanded Selection row lists matching files
+  across folders. Click a path to open the photo card.
+- The launcher reports a busy port. On Windows, the server rejects a second
+  instance on the same address, so an older instance cannot share the port.
+
 ## [1.18.0] — 2026-11-30
 
 - Portfolio starts with a continuous square grid in capture order. **Show dates**,
