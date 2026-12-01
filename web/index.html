@@ -136,7 +136,7 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
 .timeline-tags{position:relative;max-width:100%}
 .timeline-tags summary{cursor:pointer;padding:6px 9px;border:1px solid var(--line);border-radius:3px;
   font-size:12px;overflow-wrap:anywhere}
-.timeline-tag-menu{position:absolute;top:100%;right:0;z-index:25;width:260px;max-width:calc(100vw - 48px);
+.timeline-tag-menu{position:absolute;top:100%;left:0;z-index:25;width:260px;max-width:calc(100vw - 48px);
   padding:10px;background:var(--panel);border:1px solid var(--line);border-radius:3px;
   box-shadow:0 6px 18px rgba(8,7,11,.6)}
 .timeline-tag-menu input[type=search]{width:100%;min-width:0;padding:7px;border:1px solid var(--line);
@@ -732,6 +732,7 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
   .timeline-controls,.timeline-view-controls,.timeline-filters{gap:6px 8px}
   .timeline-tags,.timeline-extra-options{position:static}
   .timeline-tag-menu,.timeline-extra-menu{top:auto;max-width:100%}
+  .timeline-tag-menu{left:auto;right:0}
   .lexp{flex-direction:column}
   .lexp .pic{width:100%;height:150px}
   .cols.hours{gap:1px}

@@ -724,8 +724,9 @@ SCRIPT = r"""
 
     $("timelineTags").open = true;
     await wait(() => $("timelineTagOptions").querySelector('input[value="kids"]'), "tag options");
+    const tagMenu = document.querySelector(".timeline-tag-menu").getBoundingClientRect();
     check("Open tag menu fits the viewport", document.documentElement.scrollWidth <= innerWidth + 1 &&
-      document.querySelector(".timeline-tag-menu").getBoundingClientRect().left >= 0);
+      tagMenu.left >= 0 && tagMenu.right <= document.documentElement.clientWidth + 1);
     $("timelineTagOptions").querySelector('input[value="kids"]').click(); await settled();
     $("timelineTagOptions").querySelector('input[value="море"]').click(); await settled();
     check("Tags select any and render removable chips below the controls", photoTimeline.tags.length === 2 &&
