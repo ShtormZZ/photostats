@@ -4,7 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Statistics for a personal photo archive. `scan.py` reads EXIF and image data from
+PhotoArchiveMax shows statistics for a personal photo archive. `scan.py` reads
+EXIF and image data from
 photo folders into one SQLite file; `app.py` serves a local web interface over it;
 `launcher.py` is a Tk window that drives both for people who do not use a terminal.
 Everything runs locally — see **Privacy** below, which is a design constraint, not
@@ -30,7 +31,7 @@ python tools/make_icon.py           # redraw the icon files (they are committed)
 Running the program:
 
 ```bash
-python launcher.py                                   # the Tk window (photostats.bat is the user's entry point)
+python launcher.py                                   # the Tk window (PhotoArchiveMax.bat is the user's entry point)
 python scan.py "D:\Photos"                           # EXIF pass
 python scan.py --colors-only                         # image analysis pass
 python scan.py --hash-only                           # content signatures
@@ -111,8 +112,10 @@ collect lightweight metadata in batches before revealing their globally sorted
 photos; loading pauses for unmounted/collapsed days. Do not sort only each batch
 or put the original highlights ahead of earlier photos in a full day.
 Thumbnail records include tooltip fields (camera/lens, exposure settings, tags
-and comment) and omit paths, coordinates and image-analysis metrics. Hover uses
-those fields directly. Ordinary tiles in Timeline and Portfolio load a versioned
+and comment) and the two sharpness scores. Show sharpness overlays available
+scores in the upper-right corner in both views and colours them by the
+Statistics sharpness bands. Hover uses tooltip fields
+directly. Ordinary tiles in Timeline and Portfolio load a versioned
 800-pixel preview after a short hover. Reveal and position the tooltip with the
 decoded image and metadata together, preserving the image's intrinsic aspect
 ratio. Statistics shares this preview on strip thumbnails, filenames and

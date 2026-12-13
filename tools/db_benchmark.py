@@ -1,4 +1,4 @@
-# photostats — statistics for a personal photo archive
+# PhotoArchiveMax — statistics for a personal photo archive
 # Copyright (C) 2026 Sergey Inyutin
 # SPDX-License-Identifier: AGPL-3.0-only
 """Compare planner maintenance on one disposable copy; never write the source.
@@ -198,7 +198,7 @@ def main():
     distributions = DISTRIBUTIONS if args.distribution == "all" and not args.source else (args.distribution,)
     for distribution in distributions:
         print(f"Distribution: {distribution}" if not args.source else "Read-only source copy", flush=True)
-        with tempfile.TemporaryDirectory(prefix="photostats-db-bench-") as folder:
+        with tempfile.TemporaryDirectory(prefix="PhotoArchiveMax-db-bench-") as folder:
             path = Path(folder) / "benchmark.db"
             with closing(sqlite3.connect(path)) as target:
                 if args.source:

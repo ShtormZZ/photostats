@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# photostats — statistics for a personal photo archive
+# PhotoArchiveMax — statistics for a personal photo archive
 # Copyright (C) 2026 Sergey Inyutin
 #
 # This program is free software: you can redistribute it and/or modify it under
@@ -38,7 +38,10 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
+from contextlib import closing
+from pathlib import Path
 
+import db_schema
 import dupkey
 import rescan
 
@@ -50,6 +53,8 @@ VENV = os.path.join(ROOT, ".venv")
 WINDOWS = sys.platform == "win32"
 PORT = 5577
 STORAGE_REFRESH_MS = 30_000
+IMAGE_WORKER_COUNTS = tuple(range(1, 9))
+DEFAULT_IMAGE_WORKERS = 1
 
 # The web interface uses this palette in web/index.html.
 GROUND = "#16151A"
@@ -104,6 +109,15 @@ def cache_size(path):
         except OSError:
             return None
     return size
+
+
+def storage_problem(db_path, cache_dir=None):
+    if os.path.normcase(db_path) != os.path.normcase(DB_PATH) and not os.path.isfile(db_path):
+        return f"Database file is unavailable.\n{db_path}"
+    if (cache_dir is not None and os.path.normcase(cache_dir) != os.path.normcase(PHOTO_CACHE)
+            and not os.path.isdir(cache_dir)):
+        return f"Thumbnail cache folder is unavailable.\n{cache_dir}"
+    return None
 
 
 def venv_python():
@@ -177,8 +191,9 @@ def configure_theme(root):
     style.configure("Muted.TLabel", foreground=MUTED)
     style.configure("Accent.TLabel", foreground=ACCENT)
     style.configure("Warning.TLabel", foreground=WARNING)
-    style.configure("Brand.TLabel", font=("Segoe UI", 16, "bold"))
+    style.configure("Brand.TLabel", font=("Segoe UI", 16, "bold"), borderwidth=0, padding=0)
     style.configure("Accent.Brand.TLabel", foreground=ACCENT)
+    style.configure("Max.Brand.TLabel", foreground="#F04B4B")
 
     style.configure("TButton", background=PANEL, padding=(10, 3))
     style.map("TButton", background=[("disabled", PANEL), ("pressed", GROUND), ("active", FRAME)],
@@ -201,6 +216,13 @@ def configure_theme(root):
     style.configure("TScrollbar", background=FRAME, arrowcolor=PAPER)
     style.map("TScrollbar", background=[("active", LINE)])
     style.configure("TSeparator", background=LINE)
+    style.configure("TEntry", fieldbackground=PANEL,
+                    selectbackground=ACCENT, selectforeground=GROUND)
+    style.map("TEntry", fieldbackground=[("readonly", PANEL)])
+    style.configure("TCombobox", background=PANEL, arrowcolor=PAPER)
+    style.map("TCombobox", fieldbackground=[("readonly", PANEL)],
+              foreground=[("readonly", PAPER)], selectbackground=[("readonly", ACCENT)],
+              selectforeground=[("readonly", GROUND)])
 
 
 class Task:
@@ -249,12 +271,15 @@ class Task:
                 "Another pass is already writing to the database. Let it finish "
                 "or stop it first — the server can keep running meanwhile.")
             return
+        if not self.app.check_storage():
+            return
         args = self.args_fn()
         if args is None:
             return
         self.start(args)
 
     def start(self, args):
+        args = args + ["--db", self.app.db_path]
         self.stop_requested = False
         self.bar["value"] = 0
         self.state.config(text="starting…", style="Accent.TLabel")
@@ -329,18 +354,23 @@ class App:
         self.ready = False
         self.photo_total = None
         self.storage_sizes = (None, None)
+        self.db_path = DB_PATH
+        self.cache_dir = PHOTO_CACHE
+        self.image_workers = DEFAULT_IMAGE_WORKERS
         configure_theme(root)
-        root.title("photostats")
+        root.title("PhotoArchiveMax")
         set_window_icon(root)
         root.minsize(760, 760)
 
         pad = {"padx": 14, "pady": (0, 6)}
         head = ttk.Frame(root)
         head.pack(fill="x", padx=14, pady=(12, 8))
-        ttk.Label(head, text="photo", style="Brand.TLabel").pack(side="left")
-        ttk.Label(head, text="stats", style="Accent.Brand.TLabel").pack(side="left")
+        ttk.Label(head, text="Photo", style="Brand.TLabel").pack(side="left")
+        ttk.Label(head, text="Archive", style="Accent.Brand.TLabel").pack(side="left")
+        ttk.Label(head, text="Max", style="Max.Brand.TLabel").pack(side="left")
+        ttk.Button(head, text="Settings", command=self.open_settings).pack(side="right")
         self.setup_state = ttk.Label(head, text="checking the environment…", style="Muted.TLabel")
-        self.setup_state.pack(side="right")
+        self.setup_state.pack(side="right", padx=(0, 10))
 
         self.archive_summary = ttk.Label(root, wraplength=680, justify="left")
         self.archive_summary.pack(fill="x", padx=14, pady=(0, 3))
@@ -388,7 +418,7 @@ class App:
             ("images", "Analyse images",
              "(Optional) Opens every photo to work out its colour, brightness, contrast and sharpness. "
              "Slow: hours on a large archive. You can stop it and carry on later.",
-             lambda: [venv_python(), "scan.py", "--colors-only"]),
+             self.args_images),
             ("sign", "Sign files",
              "(Optional) Reads a little of every file so identical copies can be "
              "told apart for certain. Only needed for exact duplicate matching.",
@@ -457,21 +487,139 @@ class App:
 
     def load(self):
         try:
-            data = json.load(open(SETTINGS, encoding="utf-8"))
+            with open(SETTINGS, encoding="utf-8") as source:
+                data = json.load(source)
         except (OSError, ValueError):
+            return
+        if not isinstance(data, dict):
             return
         for f in data.get("folders", []):
             self.folders.insert("end", f)
         self.raw.set(bool(data.get("raw")))
+        for key in ("db_path", "cache_dir"):
+            path = data.get(key)
+            if isinstance(path, str) and os.path.isabs(path):
+                setattr(self, key, os.path.normpath(path))
+        workers = data.get("image_workers")
+        if type(workers) is int and workers in IMAGE_WORKER_COUNTS:
+            self.image_workers = workers
 
     def save(self):
         try:
-            json.dump({"folders": list(self.folders.get(0, "end")),
-                       "raw": self.raw.get()},
-                      open(SETTINGS, "w", encoding="utf-8"),
-                      ensure_ascii=False, indent=1)
-        except OSError:
-            pass
+            self.write_settings(self.db_path, self.cache_dir, self.image_workers)
+        except OSError as exc:
+            self.log(f"Could not save settings: {exc}")
+
+    def write_settings(self, db_path, cache_dir, image_workers):
+        data = {"folders": list(self.folders.get(0, "end")), "raw": self.raw.get(),
+                "image_workers": image_workers}
+        if os.path.normcase(db_path) != os.path.normcase(DB_PATH):
+            data["db_path"] = db_path
+        if os.path.normcase(cache_dir) != os.path.normcase(PHOTO_CACHE):
+            data["cache_dir"] = cache_dir
+        with tempfile.TemporaryDirectory(dir=Path(SETTINGS).parent, prefix=".PhotoArchiveMax-settings-") as folder:
+            staged = Path(folder, "settings.json")
+            staged.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(staged, SETTINGS)
+
+    def check_storage(self, *, needs_cache=False):
+        error = storage_problem(self.db_path, self.cache_dir if needs_cache else None)
+        if error:
+            messagebox.showerror("Storage unavailable", error + "\n\nCheck the drive or open Settings.",
+                                 parent=self.root)
+        return error is None
+
+    def open_settings(self):
+        if self.rescan_dir is not None:
+            messagebox.showinfo("Settings", "Finish the rescan before opening Settings.",
+                                parent=self.root)
+            return
+        win = tk.Toplevel(self.root, background=GROUND)
+        win.title("PhotoArchiveMax Settings")
+        win.transient(self.root)
+        win.resizable(False, False)
+        body = ttk.Frame(win, padding=14)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(1, weight=1)
+        db_folder = tk.StringVar(win, value=os.path.dirname(self.db_path))
+        cache_folder = tk.StringVar(win, value=self.cache_dir)
+        image_workers = tk.IntVar(win, value=self.image_workers)
+
+        def browse(value):
+            current = value.get()
+            folder = filedialog.askdirectory(parent=win, mustexist=True,
+                                             initialdir=current if os.path.isdir(current) else ROOT)
+            if folder:
+                value.set(os.path.normpath(folder))
+
+        for row, (label, value) in enumerate((("Database folder", db_folder),
+                                             ("Thumbnail cache folder", cache_folder))):
+            ttk.Label(body, text=label).grid(row=row, column=0, sticky="w")
+            ttk.Entry(body, textvariable=value, state="readonly", width=49).grid(
+                row=row, column=1, sticky="ew", padx=8, pady=4)
+            ttk.Button(body, text="Browse…", command=lambda value=value: browse(value)).grid(
+                row=row, column=2)
+
+        ttk.Label(
+            body, style="Muted.TLabel", wraplength=580, justify="left",
+            text="To move your data, stop the server and all scans, then close PhotoArchiveMax.\n\n"
+                 "Copy photos.db into the new database folder. If photos.db-wal or photos.db-journal "
+                 "remain beside it after shutdown, copy them too. The photos.db.backups folder is optional.\n\n"
+                 "For thumbnails, copy the contents of the current cache folder, including "
+                 "its subfolders. You can also create an empty folder to rebuild the cache as you browse.\n\n"
+                 "Reopen the launcher, choose the destination folders above and save.",
+        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(10, 14))
+
+        ttk.Label(body, text="Analyse images workers").grid(row=3, column=0, sticky="w")
+        ttk.Combobox(body, textvariable=image_workers, values=IMAGE_WORKER_COUNTS,
+                     state="readonly", width=5).grid(row=3, column=1, sticky="w", padx=8)
+
+        def defaults():
+            db_folder.set(os.path.dirname(DB_PATH))
+            cache_folder.set(PHOTO_CACHE)
+            image_workers.set(DEFAULT_IMAGE_WORKERS)
+
+        def apply():
+            db_path = os.path.join(db_folder.get(), os.path.basename(DB_PATH))
+            cache_dir = cache_folder.get()
+            workers = image_workers.get()
+            paths_changed = (db_path, cache_dir) != (self.db_path, self.cache_dir)
+            if not paths_changed and workers == self.image_workers:
+                win.destroy()
+                return
+            if paths_changed:
+                if ((self.server and self.server.poll() is None)
+                        or any(task.running() for task in self.tasks.values())):
+                    messagebox.showinfo("Settings", "Stop the server and all scans before changing paths.",
+                                        parent=win)
+                    return
+                error = storage_problem(db_path, cache_dir)
+                if error:
+                    messagebox.showerror("Storage unavailable", error, parent=win)
+                    return
+            try:
+                self.write_settings(db_path, cache_dir, workers)
+            except OSError as exc:
+                messagebox.showerror("Settings", f"Could not save settings.\n{exc}", parent=win)
+                return
+            self.image_workers = workers
+            if paths_changed:
+                self.db_path, self.cache_dir = db_path, cache_dir
+                self.photo_total = None
+                self.storage_sizes = (None, None)
+                self.refresh_archive_summary()
+                self.refresh_hint()
+                self.refresh_storage(periodic=False)
+            win.destroy()
+
+        buttons = ttk.Frame(body)
+        buttons.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(12, 0))
+        ttk.Button(buttons, text="Restore defaults", command=defaults).pack(side="left")
+        ttk.Button(buttons, text="Save", command=apply, style="Primary.TButton").pack(side="right")
+        ttk.Button(buttons, text="Cancel", command=win.destroy).pack(side="right", padx=8)
+        win.bind("<Escape>", lambda _event: win.destroy())
+        win.grab_set()
+        win.focus_set()
 
     def add_folder(self):
         d = filedialog.askdirectory(title="Folder with photos")
@@ -490,26 +638,29 @@ class App:
     def db_state(self):
         """What is already done, read off the database itself. Read directly:
         sqlite3 is in the standard library, no environment needed for this."""
-        path = DB_PATH
+        path = self.db_path
         if not os.path.exists(path):
-            return {"total": 0}
+            return {"total": 0, "image_total": 0, "no_images": 0, "no_sig": 0}
         try:
-            con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=3)
-            con.execute("PRAGMA busy_timeout = 3000")
-            try:
-                available = dupkey.available_where(con)
-                row = con.execute(
-                    f"SELECT COUNT(*), SUM(color IS NULL), SUM(sig IS NULL) FROM photos WHERE {available}"
-                ).fetchone()
-                out = {"total": row[0], "no_images": row[1] or 0,
-                       "no_sig": row[2] or 0}
-            except sqlite3.OperationalError:
-                # a database from an earlier version, without the analysis
-                # columns: the first run of the scanner or the server adds them
-                total, = con.execute("SELECT COUNT(*) FROM photos").fetchone()
-                out = {"total": total, "no_images": total, "no_sig": total}
-            con.close()
-            return out
+            with closing(sqlite3.connect(Path(path).as_uri() + "?mode=ro", uri=True, timeout=3)) as con:
+                try:
+                    available = dupkey.available_where(con)
+                    total, no_sig = con.execute(
+                        f"SELECT COUNT(*), SUM(sig IS NULL) FROM photos WHERE {available}"
+                    ).fetchone()
+                except sqlite3.OperationalError:
+                    # The next scan adds missing columns to older databases.
+                    total, = con.execute("SELECT COUNT(*) FROM photos").fetchone()
+                    no_sig = total
+                try:
+                    image_total, no_images = con.execute(
+                        f"SELECT COUNT(*), SUM({db_schema.NEEDS_COLOUR} OR {db_schema.NEEDS_SHARP})"
+                        " FROM visible_photos"
+                    ).fetchone()
+                except sqlite3.OperationalError:
+                    image_total = no_images = total
+                return {"total": total, "image_total": image_total,
+                        "no_images": no_images or 0, "no_sig": no_sig or 0}
         except sqlite3.Error:
             return None          # busy being written to — keep the previous hint
 
@@ -518,15 +669,17 @@ class App:
         database, cache = map(format_size, self.storage_sizes)
         self.archive_summary.config(text=f"{total} photos · Database {database} · Photo cache {cache}")
 
-    def refresh_storage(self):
+    def refresh_storage(self, *, periodic=True):
+        db_path, cache_dir = paths = (self.db_path, self.cache_dir)
+
         def measure():
             try:
-                database = os.path.getsize(DB_PATH)
+                database = os.path.getsize(db_path)
             except FileNotFoundError:
                 database = 0
             except OSError:
                 database = None
-            self.out.put(("storage", (database, cache_size(PHOTO_CACHE))))
+            self.out.put(("storage", (paths, (database, cache_size(cache_dir)), periodic)))
 
         threading.Thread(target=measure, daemon=True).start()
 
@@ -535,18 +688,21 @@ class App:
         if st is None:
             return
         has_folders = self.folders.size() > 0
-        total = st.get("total", 0)
+        total, image_total = st["total"], st["image_total"]
         self.photo_total = total
         self.refresh_archive_summary()
 
-        if not self.ready:
+        problem = storage_problem(self.db_path, self.cache_dir)
+        if problem:
+            text = problem + "\nCheck the drive or open Settings."
+        elif not self.ready:
             text = "Setting things up. The buttons wake up when it is done."
         elif not has_folders and not total:
             text = ("Start here: add the folder your photos are in, then press "
                     "Read EXIF.")
         elif not total:
             text = "Nothing scanned yet — press Read EXIF."
-        elif st["no_images"] == total:
+        elif image_total and st["no_images"] == image_total:
             text = ("Press Open interface to look at your photos. Colour and light "
                     "stay empty until you run Analyse images, which takes a while.")
         elif st["no_images"]:
@@ -556,12 +712,13 @@ class App:
             text = "All photos analysed. Open interface."
         self.next_step.config(text=text)
 
-        for key, left in (("images", st.get("no_images")), ("sign", st.get("no_sig"))):
+        for key, left, count in (("images", st["no_images"], image_total),
+                                 ("sign", st["no_sig"], total)):
             task = self.tasks[key]
-            if task.running() or not total:
+            if task.running() or not count:
                 continue
             task.state.config(text="done" if not left else f"{nf(left)} left")
-            task.bar["value"] = 0 if not total else 100 * (total - left) / total
+            task.bar["value"] = 100 * (count - left) / count
 
     # ---------- environment ----------
 
@@ -632,6 +789,9 @@ class App:
             args.append("--raw")
         return args
 
+    def args_images(self):
+        return [venv_python(), "scan.py", "--colors-only", "--image-workers", str(self.image_workers)]
+
     def args_check(self):
         """Asks for a folder of its own instead of taking the list above.
 
@@ -640,7 +800,7 @@ class App:
         folder is not saved into the settings — it would otherwise end up in the
         next EXIF pass, which is exactly what the check is there to prevent.
         """
-        if not os.path.exists(DB_PATH):
+        if not os.path.exists(self.db_path):
             messagebox.showinfo(
                 "Nothing to compare with",
                 "The archive is empty. Read EXIF from your own folders first — "
@@ -660,10 +820,10 @@ class App:
         selected = self.folders.curselection()
         folders = ([self.folders.get(i) for i in selected] if selected
                    else list(self.folders.get(0, "end")))
-        if not folders or not os.path.isfile(DB_PATH):
+        if not folders or not os.path.isfile(self.db_path):
             messagebox.showinfo("Rescan folders", "Configure your folders and run Read EXIF first.")
             return None
-        self.rescan_dir = tempfile.TemporaryDirectory(prefix=".photostats-rescan-")
+        self.rescan_dir = tempfile.TemporaryDirectory(prefix=".PhotoArchiveMax-rescan-")
         self.rescan_applying = False
         args = [venv_python(), "scan.py", "--rescan-plan", self.rescan_plan_path()] + folders
         if self.raw.get():
@@ -699,6 +859,9 @@ class App:
             self.show_rescan(plan)
 
     def apply_rescan(self):
+        if not self.check_storage():
+            self.discard_rescan()
+            return
         self.rescan_applying = True
         self.tasks["rescan"].start([venv_python(), "scan.py", "--apply-rescan",
                                     self.rescan_plan_path()])
@@ -796,6 +959,8 @@ class App:
 
     def open_ui(self):
         if not (self.server and self.server.poll() is None):
+            if not self.check_storage(needs_cache=True):
+                return
             # The address is the one the server listens on, and only that one:
             # the LAN address rather than every interface, so a VPN or a
             # virtual adapter does not get the archive along with the Wi-Fi.
@@ -823,7 +988,8 @@ class App:
             self.url = f"http://{host}:{PORT}/"
             self.log("\n$ app.py\n")
             self.server = spawn([venv_python(), "app.py", "--no-browser",
-                                 "--host", host, "--port", str(PORT)])
+                                 "--host", host, "--port", str(PORT), "--db", self.db_path,
+                                 "--cache-dir", self.cache_dir])
             threading.Thread(target=self.pump_server, daemon=True).start()
             self.srv_state.config(text="server starting…")
             self.stop_btn.config(state="normal")
@@ -893,9 +1059,12 @@ class App:
                     self.set_ready(payload == "environment ready", payload)
                     self.refresh_hint()
                 elif kind == "storage":
-                    self.storage_sizes = payload
-                    self.refresh_archive_summary()
-                    self.root.after(STORAGE_REFRESH_MS, self.refresh_storage)
+                    paths, sizes, periodic = payload
+                    if paths == (self.db_path, self.cache_dir):
+                        self.storage_sizes = sizes
+                        self.refresh_archive_summary()
+                    if periodic:
+                        self.root.after(STORAGE_REFRESH_MS, self.refresh_storage)
                 elif kind == "server":
                     self.srv_state.config(text=payload)
                     if "stopped" in payload or "did not" in payload:
@@ -908,32 +1077,27 @@ class App:
     # ---------- shutting down ----------
 
     def on_close(self):
-        busy = self.busy_task()
+        running = [task for task in self.tasks.values() if task.running()]
         alive = self.server and self.server.poll() is None
-        if busy or alive:
-            what = busy.label.lower() if busy else "the server"
+        if running or alive:
+            what = running[0].label.lower() if running else "the server"
             if not messagebox.askyesno(
                     "Still running",
                     f"{what.capitalize()} is still running. Stop it and quit?\n\n"
                     "Whatever a pass has already done is saved, and it will "
                     "carry on from there next time."):
                 return
-            for t in self.tasks.values():
-                if t.running():
-                    interrupt(t.proc)
+            processes = [task.proc for task in running]
             if alive:
-                interrupt(self.server)
-            for t in list(self.tasks.values()) + []:
-                if t.proc:
-                    try:
-                        t.proc.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        t.proc.kill()
-            if alive:
+                processes.append(self.server)
+            for proc in processes:
+                interrupt(proc)
+            for proc in processes:
                 try:
-                    self.server.wait(timeout=10)
+                    proc.wait(timeout=10)
                 except subprocess.TimeoutExpired:
-                    self.server.kill()
+                    proc.kill()
+                    proc.wait()
         self.save()
         self.discard_rescan()
         self.root.destroy()

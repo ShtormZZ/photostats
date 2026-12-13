@@ -43,6 +43,9 @@ jobs:
       - name: Timeline API filters and paging
         run: python tools/test_timeline.py
 
+      - name: Heatmap aggregation and selection
+        run: python tools/test_indepth.py
+
       - name: RAW and JPEG pairing
         run: python tools/test_raw_pairs.py
 

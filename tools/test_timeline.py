@@ -1,8 +1,9 @@
-# photostats — statistics for a personal photo archive
+# PhotoArchiveMax — statistics for a personal photo archive
 # Copyright (C) 2026 Sergey Inyutin
 # SPDX-License-Identifier: AGPL-3.0-only
 """Timeline filters and paging over temporary catalogues, with no original photos."""
 
+import csv
 import hashlib
 import io
 import os
@@ -69,7 +70,7 @@ def make_fixture(path):
 
 class TimelineTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(prefix="photostats-timeline-")
+        folder = tempfile.TemporaryDirectory(prefix="PhotoArchiveMax-timeline-")
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "timeline.db"
         self.records = make_fixture(self.path)
@@ -82,6 +83,129 @@ class TimelineTests(unittest.TestCase):
         response = self.client.get(endpoint, query_string=params)
         self.assertEqual(response.status_code, 200, response.data[:200])
         return response.get_json()
+
+    def test_tasks_grid_options_and_complete_path_export_share_filters(self):
+        jpg1 = str(self.path.parent / "Фото, 2020" / "кадр.jpg")
+        jpg2 = str(self.path.parent / "другой каталог" / "кадр.jpg")
+        raw = str(self.path.parent / "Raw архив" / "кадр.nef")
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.executemany(
+                "UPDATE photos SET path=?, folder=?, taken='2020-01-02 12:00:00', date_src='exif', "
+                "pair_stem='frame', camera='Tasks camera', color='red', color_share=?, "
+                "contrast=?, sharp_center=11.99, sharp_edge=? WHERE id=?",
+                [(jpg1, str(Path(jpg1).parent), .8, .14, 55, 2001),
+                 (jpg2, str(Path(jpg2).parent), .24, .27, 12, 2003)],
+            )
+            con.execute(
+                "INSERT INTO photos (path, filename, ext, taken, date_src, pair_stem) "
+                "VALUES (?, 'кадр.nef', 'nef', '2020-01-02 12:00:00', 'exif', 'frame')",
+                (raw,),
+            )
+            con.execute(
+                "INSERT INTO photos (path, filename, ext, taken, date_src, pair_stem, missing) "
+                "VALUES ('missing.nef', 'missing.nef', 'nef', '2020-01-02 12:00:00', 'exif', 'frame', 1)"
+            )
+
+        filters = self.get("/api/tasks/filters")
+        self.assertEqual([item["k"] for item in filters["ratings"]], app.RATING_ORDER + [app.NONE_KEY])
+        self.assertEqual(filters["sharpness_range"], {"min": 0, "max": 100})
+        soft = filters["sharpness"][0]["k"]
+        sharp = filters["sharpness"][-1]["k"]
+        contrast = {item["l"]: item["k"] for item in filters["contrast"]}
+        query = dict(rating=["bad", "great"], tag=["МОРЕ", "other"], color=["red", "mixed"],
+                     contrast=[contrast["moderate"], contrast["high"]], sharp_center=soft,
+                     extra_type="camera", extra_value="Tasks camera")
+        result = self.get("/api/tasks/photos", **query, limit=1)
+        self.assertEqual((result["total"], result["next"]), (2, 1))
+        self.assertEqual([item["id"] for item in result["items"]], [2001])
+        self.assertNotIn("path", result["items"][0])
+        tail = self.get("/api/tasks/photos", **query, limit=1, offset=result["next"])
+        self.assertEqual([item["id"] for item in tail["items"]], [2003])
+        self.assertIsNone(tail["next"])
+
+        folder = str(Path(jpg1).parent)
+        folders = self.get("/api/tasks/folders", **query)
+        self.assertEqual(folders["total"], 2)
+        self.assertEqual({item["folder"]: item["n"] for item in folders["items"]},
+                         {folder: 1, str(Path(jpg2).parent): 1})
+        folder_query = {**query, "folder": folder}
+        details = self.get("/api/tasks/photos", **folder_query, details=1)["items"]
+        self.assertEqual([item["path"] for item in details], [jpg1])
+        self.assertEqual([item["path"] for item in details[0]["raw_files"]], [raw])
+        self.assertEqual([item["path"] for item in self.get("/api/tasks/random", **folder_query)["items"]], [jpg1])
+
+        options = self.get("/api/tasks/options", **query, field="camera", q="TASKS")
+        self.assertEqual(options["items"], [{"k": "Tasks camera", "l": "Tasks camera", "n": 2}])
+        edge_query = {**query, "sharp_edge": sharp}
+        self.assertEqual([item["id"] for item in self.get("/api/tasks/photos", **edge_query)["items"]], [2001])
+        numeric_query = {**query, "sharp_center_min": 11.5, "sharp_center_max": 11.99,
+                         "sharp_edge_min": 55, "sharp_edge_max": 55}
+        del numeric_query["sharp_center"]
+        for endpoint in ("/api/tasks/photos", "/api/tasks/random"):
+            self.assertEqual([item["id"] for item in self.get(endpoint, **numeric_query)["items"]], [2001])
+        self.assertEqual(self.get("/api/tasks/folders", **numeric_query)["total"], 1)
+        self.assertEqual(self.get("/api/tasks/options", **numeric_query, field="camera")["items"],
+                         [{"k": "Tasks camera", "l": "Tasks camera", "n": 1}])
+        self.assertEqual(self.get("/api/tasks/photos", rating=app.NONE_KEY, tag="kids",
+                                  extra_type="year", extra_value="2020")["total"],
+                         sum(r["mark"] is None and r["rating"] is None and "kids" in r["tags"]
+                             for r in self.records))
+
+        for scope, include_raw, expected in [
+            (query, "0", [jpg1, jpg2]),
+            (query, "1", [jpg1, jpg2, raw]),
+            (edge_query, "1", [jpg1, raw]),
+            (numeric_query, "1", [jpg1, raw]),
+            (folder_query, "1", [jpg1, raw]),
+            ({**query, "color": "green"}, "1", []),
+        ]:
+            response = self.client.get("/api/tasks/export/paths",
+                                       query_string={**scope, "limit": 1, "include_raw": include_raw})
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("photo-paths.csv", response.headers["Content-Disposition"])
+            rows = list(csv.reader(io.StringIO(response.data.decode("utf-8-sig"), newline="")))
+            self.assertEqual(rows, [["Path"]] + [[path] for path in sorted(expected)])
+
+        for endpoint in ("/api/tasks/photos", "/api/tasks/export/paths"):
+            self.assertEqual(self.client.get(endpoint, query_string={"sharp_edge": "invalid"}).status_code, 400)
+            for bounds in ({"sharp_center_min": 101}, {"sharp_edge_max": "NaN"},
+                           {"sharp_edge_min": 55, "sharp_edge_max": 54},
+                           {"sharp_center_min": [0, 1]}):
+                self.assertEqual(self.client.get(endpoint, query_string=bounds).status_code, 400)
+
+    def test_tasks_numeric_sharpness_bounds_include_zero_and_one_hundred(self):
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.executemany("UPDATE photos SET camera='Sharpness limits', sharp_center=? WHERE id=?",
+                            [(0, 1), (100, 2), (100.01, 3), (None, 4)])
+        query = {"extra_type": "camera", "extra_value": "Sharpness limits"}
+        self.assertEqual(self.get("/api/tasks/photos", **query)["total"], 4)
+        result = self.get("/api/tasks/photos", **query, sharp_center_min=0, sharp_center_max=100)
+        self.assertEqual({item["id"] for item in result["items"]}, {1, 2})
+
+    def test_tasks_pages_match_selection_sort_in_both_directions(self):
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.executemany("INSERT INTO photo_tags VALUES (?,'tasksort')", [(pid,) for pid in range(1, 7)])
+            con.execute(
+                "UPDATE photos SET filename=printf('photo-%d.jpg', 7-id), size=1000*(id%3), "
+                "folder=printf('folder-%d', id%2), sharp_center=id*2, sharp_edge=60-id "
+                "WHERE id BETWEEN 1 AND 6"
+            )
+        for field in app.SORTS:
+            for direction in ("asc", "desc"):
+                with self.subTest(field=field, direction=direction):
+                    query = dict(sort=field, dir=direction, tag="tasksort")
+                    selection = self.get("/api/photos", **query)["items"]
+                    expected = [item["id"] for item in selection]
+                    seen = []
+                    for offset, next_offset in [(0, 2), (2, 4), (4, None)]:
+                        page = self.get("/api/tasks/photos", **query, limit=2, offset=offset)
+                        self.assertEqual(page["total"], len(expected))
+                        seen.extend(item["id"] for item in page["items"])
+                        self.assertEqual(page["next"], next_offset)
+                    self.assertEqual(seen, expected)
+        for direction, expected in [("asc", list(range(6, 0, -1))), ("desc", list(range(1, 7)))]:
+            page = self.get("/api/tasks/photos", sort="name", dir=direction, tag="tasksort")
+            self.assertEqual([item["id"] for item in page["items"]], expected)
 
     def test_api_errors_use_json_and_preserve_http_status_and_headers(self):
         good_image = self.path.with_name("good.jpg")
@@ -755,11 +879,14 @@ class TimelineTests(unittest.TestCase):
             self.assertEqual(record["color_hex"], "#135a7c")
             self.assertEqual((record["sharp_center_l"], record["sharp_edge_l"]), ("very sharp", "soft"))
             by_id = {photo["id"]: photo for photo in records}
+            self.assertEqual((record["sharp_center"], record["sharp_edge"]), (55, 12))
+            self.assertEqual((by_id[2]["sharp_center"], by_id[2]["sharp_edge"]), (54.9, 23))
+            self.assertEqual((by_id[9]["sharp_center"], by_id[9]["sharp_edge"]), (60, None))
             self.assertEqual((by_id[2]["sharp_center_l"], by_id[2]["sharp_edge_l"]), ("sharp", "medium"))
             self.assertEqual((by_id[9]["sharp_center_l"], by_id[9]["sharp_edge_l"]), ("very sharp", None))
             self.assertTrue(any(other["color_hex"] is None for other in records))
             self.assertTrue(all(key not in record for key in
-                                ("path", "folder", "lat", "lon", "sharp_center", "sharp_edge", "color", "color_center_hex")))
+                                ("path", "folder", "lat", "lon", "color", "color_center_hex")))
         self.client.post("/api/tags/1")
         self.client.post("/api/comment/1", data={"text": ""})
         cleared = next(record for record in self.get("/api/timeline/photos", **query)["days"][0]["items"] if record["id"] == 1)

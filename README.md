@@ -1,4 +1,4 @@
-# photostats
+# PhotoArchiveMax
 
 Statistics for a personal photo archive. Point it at your folders, and it reads
 the EXIF of every photo into a small SQLite file, then shows you what is in
@@ -20,7 +20,7 @@ Everything runs on your own machine. Nothing is uploaded anywhere.
 
 ## Install and run
 
-Double-click **photostats.bat**. It finds Python, sets up everything it needs on
+Double-click **PhotoArchiveMax.bat**. It finds Python, sets up everything it needs on
 first run, and opens a small window with the three passes and the interface
 button. Nothing else to install by hand.
 
@@ -65,7 +65,8 @@ Add your photo folders once and they are remembered. Then:
   No ratings, tags or comments are transferred. Pairing uses indexed files only: discovering
   new RAW files requires this checkbox, `--raw`, `--all` or an explicit `--ext`.
 - **Analyse images** — colour, brightness, contrast, clipping. Much slower: it
-  decodes every file.
+  decodes every file. Choose 1 to 8 workers in **Settings**. The launcher
+  defaults to 1.
 - **Sign files** — content signatures for exact duplicate matching.
 - **Check a folder** — pick a folder you have *not* scanned and it says how much
   of it you already have. See below.
@@ -81,6 +82,21 @@ the thumbnail cache (`cache/thumbs`) in MB.
 fill in while the analysis is still going. Stopping a pass keeps what it has
 already done and it carries on from there next time, so a long analysis can be
 done in several sittings.
+
+### Move the database or thumbnail cache
+
+Stop the server and all scans, including any started from a terminal, then
+close PhotoArchiveMax. Copy `photos.db` into the new database folder. If
+`photos.db-wal` or `photos.db-journal` remain beside it after shutdown, copy them too. The
+`photos.db.backups` folder is optional.
+
+For thumbnails, copy the contents of `cache/thumbs` (or the current cache
+folder), including its subfolders. You can also create an empty folder and let
+thumbnails rebuild as you browse. Reopen the launcher, click **Settings**,
+choose the destination folders and click **Save**.
+
+For terminal runs, pass `--db` to `scan.py` and `app.py`, and `--cache-dir`
+to `app.py`. The launcher passes these options automatically.
 
 ### What the scanner is doing
 
@@ -125,7 +141,7 @@ The first time, Windows asks whether Python may use the network: allow it for
 private networks only.
 
 **Show in explorer** and **Open file** disappear while network access is on, and
-from any device but the computer running photostats. Both act on that computer,
+from any device but the computer running PhotoArchiveMax. Both act on that computer,
 so pressed from the sofa they would open a window on a desk nobody is sitting at.
 
 From the command line the same thing is `python app.py --host 192.168.1.20`.
@@ -270,7 +286,7 @@ be applied. The optional **Apply changes automatically after rescan** checkbox
 applies the actions listed in the report.
 After you apply the rescan, files marked missing disappear from web results and
 exports, and files found at their original paths reappear. Until you apply a
-rescan, a file deleted outside photostats can still appear in the catalogue.
+rescan, a file deleted outside PhotoArchiveMax can still appear in the catalogue.
 
 For the command line, save the preview outside the folders being checked:
 
@@ -419,6 +435,51 @@ way round. Or switch it to **folders** — the folders those photos live in, wit
 a count and a date range each. Click one to narrow the selection to it. That is
 usually the faster way to find where a batch came from than paging through the
 files themselves.
+
+### In-depth heatmaps
+
+Choose **X axis** for columns, **Y axis** for rows and **Value** for the
+measure. Try **Shutter speed**, **Focal length** and **Average sharpness**.
+The map starts with the whole archive independently of Statistics filters.
+A paired JPEG represents its RAW companions, including for file size calculations.
+
+Use **Year**, **Camera brand**, **Camera model** and **Lens** above the axes to
+search and select multiple values. Each photo must match one checked value in
+each active filter. Each list updates immediately based on the other three.
+For example, select two years to see equipment used in either year. Selecting
+a brand narrows the available models and lenses while still letting you add
+another brand. Checked values with no current matches stay visible with
+**0 photos** so you can uncheck them or broaden the other filters.
+The filters apply to the map, totals, cell selection and path
+export. **Clear** beside **Reset** returns all four filters to **All** while
+keeping the axes and measure. **Clear** inside a list resets only that list.
+
+Use **⇄** to swap axes. For shutter speed, aperture, ISO and both focal lengths,
+**Exact values** switches the selected axis from Statistics ranges to individual
+EXIF values. Missing axis values form a separate group. Long axes have pages.
+Totals use the original samples across all pages.
+
+Click any value column heading, including **Total**, to sort rows from highest
+to lowest. Click again for ascending order and a third time for the original
+order. The browser sorts unrounded values across all pages, with missing values
+last. The top left heading controls the order of the Y axis.
+
+**Average sharpness** averages the sharper region of each photo. The **centre
+and edges** variant gives each region equal weight. Each region is also
+available separately. The fixed red-to-green scale uses anchors at 0, 12, 23,
+37 and 55. Averages skip missing measurements. Run **Analyse images** to
+measure sharpness, brightness and contrast.
+
+**Good photos** counts ratings of 4, 5 and 5+. **% of all** divides by all
+photos and **% of rated** divides by rated photos, including **bad**.
+Personal ratings take precedence over EXIF. The 5+ and bad percentages use all
+photos. A dash means no data. Zero is a valid result.
+
+**Minimum photos per cell** dims small samples. **Log scale** makes differences
+in counts, sizes and contrast easier to see. Both settings only affect the
+display. Hover for details or click a populated cell to open **Selection**
+below the map with all photos at that intersection, including unmeasured ones.
+**Reset** clears the controls and closes the selection.
 
 ### Directory tree
 
@@ -744,7 +805,7 @@ date was used. The scanner counts them; the photo card marks such dates.
 stay out of the timeline but not out of the database — a line under the
 timeline offers to show them.
 
-**No colours.** The image analysis pass has not been run: `scan-colors.bat` or
+**No colours.** Run **Analyse images** in the launcher or use
 `python scan.py --colors-only`.
 
 **No colours for RAW.** Pillow cannot read RAW pixels; install ExifTool and the

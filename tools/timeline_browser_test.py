@@ -1,4 +1,4 @@
-# photostats — statistics for a personal photo archive
+# PhotoArchiveMax — statistics for a personal photo archive
 # Copyright (C) 2026 Sergey Inyutin
 # SPDX-License-Identifier: AGPL-3.0-only
 """Exercise the real Timeline UI with an installed Chromium browser and fake photos.
@@ -85,6 +85,16 @@ SCRIPT = r"""
   const ids = items => items.map(it => it.id);
   const inCaptureOrder = items => JSON.stringify(ids(items)) === JSON.stringify(ids(captureOrder(items)));
   const portfolioOptions = () => ["portfolioShowBorders", "portfolioShowDates", "portfolioShowBigPics"].map($);
+  const sharpnessBadge = id => document.querySelector(
+    `#timelineStage .timeline-photo[data-pid="${id}"] .timeline-sharpness`);
+  const sharpnessColors = id => [...sharpnessBadge(id).children].map(score => getComputedStyle(score).color).join(" / ");
+  const visibleSharpness = (id, ...expected) => {
+    const badge = sharpnessBadge(id);
+    if (!badge?.getClientRects().length) return false;
+    const tile = badge.parentElement.getBoundingClientRect(), box = badge.getBoundingClientRect();
+    return box.top >= tile.top && box.top <= tile.top + 5 && box.right <= tile.right &&
+      box.right >= tile.right - 5 && [...badge.children].map(score => score.textContent).join() === expected.join();
+  };
   const toolbarOnOneLine = () => {
     const controls = document.querySelectorAll(".timeline-view-controls > *, .timeline-filters > :not(.timeline-extra), .timeline-extra > *");
     const boxes = [...controls].filter(el => el.getClientRects().length).map(el => el.getBoundingClientRect());
@@ -164,6 +174,7 @@ SCRIPT = r"""
       check("Reload clears the extra filter and its option", !photoTimeline.extraType && !photoTimeline.extraValue &&
         $("timelineFilter").value === "" && $("timelineFilterSummary").getAttribute("aria-disabled") === "true");
       check("Reload turns all Portfolio display options off", portfolioOptions().every(input => !input.checked));
+      check("Reload turns the sharpness overlay off", !$("timelineShowSharpness").checked);
       check("Reload collapses Help", $("timelineHelp").hidden && $("timelineHelpToggle").getAttribute("aria-expanded") === "false");
       check("No horizontal overflow", document.documentElement.scrollWidth <= innerWidth + 1);
       return finish({ok:true, checks, errors:window.timelineTestErrors});
@@ -172,6 +183,17 @@ SCRIPT = r"""
       photoTimeline.days.every(day => day.expanded));
     check("Show all is hidden without a daily limit", [...document.querySelectorAll(".timeline-toggle-all")].every(b => b.hidden));
     check("No horizontal overflow", document.documentElement.scrollWidth <= innerWidth + 1);
+    check("Sharpness starts hidden", !$("timelineShowSharpness").checked && !sharpnessBadge(2003)?.getClientRects().length);
+    change("timelineShowSharpness", true);
+    const measured = sharpnessBadge(2003);
+    check("Timeline stacks centre and edge scores coloured by sharpness band in the upper right", visibleSharpness(2003, "43.25", "18") &&
+      measured.firstElementChild.getBoundingClientRect().top < measured.lastElementChild.getBoundingClientRect().top &&
+      sharpnessColors(2003) === "rgb(193, 223, 119) / rgb(255, 179, 115)");
+    check("Timeline shows an available zero score and skips unmeasured photos",
+      visibleSharpness(2002, "0") && sharpnessColors(2002) === "rgb(255, 133, 133)" &&
+      !!$("timelineStage").querySelector(".timeline-photo[data-pid]:not(:has(.timeline-sharpness))"));
+    change("timelineShowSharpness", false);
+    check("Turning sharpness off hides scores on mounted tiles", !sharpnessBadge(2003).getClientRects().length);
     const toolbar = document.querySelector(".timeline-controls"), help = $("timelineHelp"), helpButton = $("timelineHelpToggle");
     check("Filters sit to the right of the view controls",
       !!$("timelineFilter").closest(".timeline-filters") &&
@@ -210,6 +232,45 @@ SCRIPT = r"""
     $("statsRetry").click();
     await wait(() => state.statsLoaded && $("statsLoadStatus").hidden && !ctl.selection, "Statistics retry");
 
+    const [centreMin, centreMax] = $("sharpCenter").querySelectorAll('input[type="range"]');
+    const [, edgeMax] = $("sharpEdge").querySelectorAll('input[type="range"]');
+    const setRangeInput = (input, value) => {
+      input.value = value;
+      input.dispatchEvent(new Event("input", {bubbles:true}));
+    };
+    const commitRange = input => input.dispatchEvent(new Event("change", {bubbles:true}));
+    const csvFilters = () => new URL($("pathsCsv").href).searchParams;
+    check("Statistics shows the full sharpness ranges even when some bands have no photos",
+      !$("sharpCard").hidden && centreMin.value === "0" && centreMax.value === "4" && edgeMax.value === "4" &&
+      centreMin.getAttribute("aria-valuetext") === "very soft" &&
+      centreMax.getAttribute("aria-valuetext") === "very sharp");
+    setRangeInput(centreMin, 2);
+    setRangeInput(centreMax, 3);
+    check("Dragging a Statistics slider previews the range without changing the selection",
+      centreMin.getAttribute("aria-valuetext") === "medium" && !picked("sharp_center").length);
+    commitRange(centreMax);
+    await wait(() => state.statsLoaded && !ctl.selection, "centre sharpness filter");
+    check("Statistics applies every band in a selected range to the list and export",
+      picked("sharp_center").join() === "23-37,37-55" &&
+      ids(listItems).sort((a, b) => a - b).join() === "27,2003" &&
+      csvFilters().getAll("sharp_center").join() === "23-37,37-55" &&
+      $("chips").textContent.includes("medium–sharp"));
+    setRangeInput(edgeMax, 0);
+    commitRange(edgeMax);
+    await wait(() => state.statsLoaded && !ctl.selection, "combined sharpness filters");
+    check("Centre and edge sharpness ranges combine",
+      ids(listItems).join() === "27" && csvFilters().get("sharp_edge") === "0-12");
+    [...$("chips").querySelectorAll(".chip")].find(chip => chip.textContent.startsWith("Sharpness, centre"))
+      .querySelector("button").click();
+    await wait(() => state.statsLoaded && !ctl.selection, "removed centre sharpness filter");
+    check("Removing a sharpness chip resets only its own sliders",
+      centreMin.value === "0" && centreMax.value === "4" && edgeMax.value === "0" &&
+      !picked("sharp_center").length && picked("sharp_edge").length === 1);
+    $("chips").querySelector(".clear-all").click();
+    await wait(() => state.statsLoaded && !ctl.selection, "cleared sharpness filters");
+    check("Clearing Statistics filters restores both full ranges",
+      edgeMax.value === "4" && !picked("sharp_center").length && !picked("sharp_edge").length);
+
     const tallyBeforeFailure = $("tally").textContent;
     const loadedBeforeFailure = state.loadedAt;
     state.jobNow = 100;
@@ -236,6 +297,276 @@ SCRIPT = r"""
       .every(id => !$(id).textContent), "Statistics panels recover");
     check("Retry reloads the active filter and clears its errors",
       picked("camera")[0] === "Camera 00" && $("tlCameraNote").textContent === "Camera 00" && state.loadedAt === 100);
+
+    const geoSlider = $("geoBody").querySelector("input");
+    const geoGroupHead = $("g-geo").querySelector(".group-head");
+    const geoFetch = window.fetch, geoRequests = [];
+    let deliverOldGeo, oldGeoSignal;
+    window.fetch = (url, options) => {
+      const request = new URL(url, location.origin);
+      if (request.pathname === "/api/geo"){
+        const level = Number(request.searchParams.get("level"));
+        geoRequests.push(level);
+        if (level === 5){
+          oldGeoSignal = options.signal;
+          return new Promise(resolve => {
+            deliverOldGeo = () => resolve(Response.json({withGeo:0, level}));
+          });
+        }
+      }
+      return geoFetch(url, options);
+    };
+    geoSlider.focus({preventScroll:true});
+    [2, 3].forEach(level => setRangeInput(geoSlider, level));
+    await delay(65);
+    [6, 7, 8].forEach(level => setRangeInput(geoSlider, level));
+    check("The Places slider updates immediately and waits before fetching", geoSlider.value === "8" && !geoRequests.length);
+    await wait(() => geoRequests.length && !ctl.geo, "debounced Places request");
+    check("Five slider inputs fetch only the final level and keep keyboard focus",
+      geoRequests.join() === "8" && document.activeElement === geoSlider &&
+      $("geoBody").querySelector(".geo-count").textContent === "2 places");
+
+    setRangeInput(geoSlider, 5);
+    await wait(() => deliverOldGeo, "held Places response");
+    setRangeInput(geoSlider, 6);
+    deliverOldGeo();
+    await wait(() => !ctl.geo, "aborted Places response");
+    check("A late response cannot reset the Places slider while the next level waits",
+      oldGeoSignal.aborted && geoSlider.isConnected && geoSlider.value === "6");
+    await wait(() => geoRequests.at(-1) === 6 && !ctl.geo, "latest Places response");
+
+    setRangeInput(geoSlider, 9);
+    geoGroupHead.click();
+    await delay(260);
+    check("Closing Where stops the pending slider request", geoRequests.join() === "8,5,6");
+    geoGroupHead.click();
+    await wait(() => geoRequests.at(-1) === 9 && !ctl.geo, "Places after reopening Where");
+
+    setRangeInput(geoSlider, 10);
+    $("pageTasks").click();
+    await delay(260);
+    check("Leaving Statistics stops the pending slider request", geoRequests.join() === "8,5,6,9");
+    $("pageStats").click();
+    await wait(() => geoRequests.at(-1) === 10 && !ctl.geo, "Places after returning to Statistics");
+    check("Returning to Statistics applies the last level once", geoRequests.join() === "8,5,6,9,10");
+    window.fetch = geoFetch;
+
+    const mapFits = [], mapMarkers = [];
+    window.L = {
+      map: () => ({fitBounds: bounds => mapFits.push(bounds), invalidateSize(){}, remove(){}}),
+      tileLayer: () => ({addTo(){}}),
+      layerGroup: () => ({addTo(){ return this; }, clearLayers(){ mapMarkers.length = 0; }}),
+      divIcon: options => options,
+      marker: (_coordinates, {icon}) => {
+        const marker = {selected: icon.html.includes('class="geo-dot sel"')};
+        return {
+          addTo(){ mapMarkers.push(marker); return this; },
+          bindTooltip(){ return this; },
+          on(_event, handler){ marker.click = handler; return this; }
+        };
+      }
+    };
+    const placeRows = () => [...$("geoBody").querySelectorAll(".rows > .row")];
+    const placesSettled = () => state.statsLoaded && !ctl.geo && !ctl.selection;
+    const selectedPlaceBounds = () => {
+      const [south, west, north, east] = picked("geo")[0].split(",").map(Number);
+      return JSON.stringify([[south, west], [north, east]]);
+    };
+    $("geoBody").querySelector(".geo-warn button").click();
+    await wait(() => $("geoMap") && mapMarkers.length === 2, "opened Places map");
+    const initialFits = mapFits.length;
+    placeRows()[0].click();
+    await wait(placesSettled, "selected place from the list");
+    check("Choosing a place highlights its marker and brings it into view",
+      placeRows()[0].classList.contains("on") && mapMarkers[0].selected && !mapMarkers[1].selected &&
+      mapFits.length === initialFits + 1 && JSON.stringify(mapFits.at(-1)) === selectedPlaceBounds() &&
+      $("tally").querySelector("b")?.textContent === "1");
+    await loadGeo();
+    check("Redrawing the chosen place preserves the current map view",
+      mapMarkers[0].selected && mapFits.length === initialFits + 1);
+
+    mapMarkers[1].click();
+    await wait(placesSettled, "selected place from the map");
+    check("Choosing another marker updates both the Places list and the map view",
+      placeRows()[1].classList.contains("on") && !mapMarkers[0].selected && mapMarkers[1].selected &&
+      mapFits.length === initialFits + 2 && JSON.stringify(mapFits.at(-1)) === selectedPlaceBounds());
+    placeRows()[1].click();
+    await wait(placesSettled, "cleared place");
+    check("Clearing the place removes the marker highlight without refitting the map",
+      !picked("geo").length && !mapMarkers.some(marker => marker.selected) && mapFits.length === initialFits + 2);
+    $("geoBody").querySelector(".geo-bar button").click();
+    await wait(() => !ctl.geo && !$("geoMap"), "closed Places map");
+    delete window.L;
+
+    const folderPaths = () => [...$("list").querySelectorAll(".fpath")].map(path => path.title).join(",");
+    await wait(() => !ctl.selection && folderPaths(), "folder selection");
+    const folderHead = $("folderListHead");
+    const selectionHeader = $("selectionHeader"), selectionPanel = selectionHeader.parentElement;
+    const selectionExtras = $("selectionExtras"), stripToggle = $("stripToggle");
+    const hits = el => {
+      const {left, top, width, height} = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+    };
+    const pinnedSelection = (mode, legend) => {
+      const header = selectionHeader.getBoundingClientRect(), panel = selectionPanel.getBoundingClientRect();
+      const topbar = document.querySelector(".topbar").getBoundingClientRect();
+      let legendTop = header.bottom;
+      if (legend){
+        const extras = selectionExtras.getBoundingClientRect();
+        check(mode + " keeps the export row and Random photos below the pinned controls",
+          Math.abs(extras.top - header.bottom) <= 1 && hits($("pathsCsv")) && hits($("reshuffle")) &&
+          hits($("strip").querySelector(".cell")));
+        legendTop = extras.bottom;
+      }
+      check(mode + " keeps the Selection controls above the scrolled results",
+        Math.abs(header.top - Math.max(panel.top, topbar.bottom)) <= 1 &&
+        ["viewFiles", "viewFolders", "viewPhotos", "sortBy", "sortDir"].every(id => hits($(id))) &&
+        (!legend || Math.abs(legend.getBoundingClientRect().top - legendTop) <= 1 && hits(legend)));
+    };
+    const checkRandomPhotosToggle = async (mode, legend) => {
+      const stripCell = $("strip").querySelector(".cell");
+      const extrasBottom = () => selectionExtras.getBoundingClientRect().bottom;
+      const legendAtExtras = () => Math.abs(legend.getBoundingClientRect().top - extrasBottom()) <= 1;
+      const expandedBottom = extrasBottom();
+      check(mode + " places hide directly before others",
+        stripToggle.nextElementSibling === $("reshuffle") && stripToggle.textContent === "hide" &&
+        stripToggle.getAttribute("aria-expanded") === "true");
+      stripToggle.click();
+      await wait(() => legendAtExtras() && extrasBottom() < expandedBottom, mode + " collapsed Random photos");
+      check(mode + " collapses Random photos and keeps show and the headings in view",
+        !stripCell.getClientRects().length && stripToggle.textContent === "show" &&
+        stripToggle.getAttribute("aria-expanded") === "false" && $("reshuffle").disabled &&
+        hits(stripToggle) && hits(legend));
+      stripToggle.click();
+      await wait(() => legendAtExtras() && Math.abs(extrasBottom() - expandedBottom) <= 1, mode + " expanded Random photos");
+      check(mode + " restores the same random photos and enables others",
+        hits(stripCell) && stripToggle.textContent === "hide" &&
+        stripToggle.getAttribute("aria-expanded") === "true" && !$("reshuffle").disabled);
+    };
+    const scrollSelection = async index => {
+      const row = $("list").children[index], top = row.getBoundingClientRect().top;
+      row.scrollIntoView({block:"start"});
+      await wait(() => row.getBoundingClientRect().top < top - 100, "scrolled Selection");
+    };
+    const resetSelectionScroll = () => { selectionPanel.scrollTop = 0; window.scrollTo(0, 0); };
+    check("Folders show headings that match the folder rows",
+      $("fileListHead").hidden && !folderHead.hidden &&
+      [...folderHead.children].map(cell => cell.textContent).join(",") === "Folder path,Date range,Photos" &&
+      getComputedStyle(folderHead).gridTemplateColumns ===
+        getComputedStyle($("list").querySelector(".frow")).gridTemplateColumns);
+    check("Folders default to the highest photo count",
+      [...$("sortBy").options].map(option => option.value).join(",") === "count,folder,first,last" &&
+      $("sortBy").value === "count" && $("sortDir").textContent === "↓" && folderPaths() === "bulk,fixture");
+    change("sortBy", "folder");
+    await wait(() => !ctl.selection && folderPaths() === "fixture,bulk", "folders by path descending");
+    $("sortDir").click();
+    await wait(() => !ctl.selection && folderPaths() === "bulk,fixture", "folders by path ascending");
+    const folders = Array.from({length:80}, (_, i) => ({folder:"archive/folder-" + i, n:i + 1}));
+    renderFolders({items:folders, total:folders.length});
+    await scrollSelection(40);
+    pinnedSelection("Folders", folderHead);
+    await checkRandomPhotosToggle("Folders", folderHead);
+    resetSelectionScroll();
+    await loadFolders();
+    $("viewFiles").click();
+    await wait(() => !ctl.selection && listItems.length, "files after folder sorting");
+    check("Returning to Files restores its headings and photo sort",
+      !$("fileListHead").hidden && folderHead.hidden &&
+      $("sortBy").value === "taken" && $("sortDir").textContent === "↑");
+    await scrollSelection(30);
+    pinnedSelection("Files", $("fileListHead"));
+    await checkRandomPhotosToggle("Files", $("fileListHead"));
+    resetSelectionScroll();
+    change("sortBy", "name");
+    $("sortDir").click();
+    stripToggle.click();
+    $("viewFolders").click();
+    await wait(() => !ctl.selection && folderPaths(), "returning to sorted folders");
+    check("File sorting leaves the folder sort and direction intact",
+      $("sortBy").value === "folder" && $("sortDir").textContent === "↑" && folderPaths() === "bulk,fixture");
+    check("Files and Folders share the Random photos visibility setting",
+      !stripToggle.hidden && stripToggle.textContent === "show" && $("stripContent").hidden);
+    stripToggle.click();
+    $("viewFiles").click();
+    check("File sorting can be restored independently of folder sorting",
+      $("sortBy").value === "name" && $("sortDir").textContent === "↓");
+
+    const selectionLimit = state.limit, selectionFilters = state.filters;
+    const randomTile = $("strip").querySelector(".cell").getBoundingClientRect();
+    state.limit = 50;
+    const expectedGallery = await fetch("/api/photos?" + params({limit:120})).then(r => r.json());
+    const galleryTiles = () => [...$("list").querySelectorAll(".timeline-photo")];
+    const galleryIds = () => galleryTiles().map(tile => Number(tile.dataset.pid));
+    const galleryFetch = window.fetch;
+    let deliverGalleryPage, galleryPageRequests = 0;
+    window.fetch = (url, options) => {
+      const request = new URL(url, location.origin);
+      if (request.pathname === "/api/photos" && Number(request.searchParams.get("offset")) > 0){
+        galleryPageRequests++;
+        return new Promise(resolve => {
+          deliverGalleryPage = () => resolve(galleryFetch(url, options));
+        });
+      }
+      return galleryFetch(url, options);
+    };
+    $("viewPhotos").click();
+    await wait(() => galleryTiles().length === state.limit, "first gallery page");
+    const [firstTile, secondTile] = galleryTiles().map(tile => tile.getBoundingClientRect());
+    check("Photos and Random photos use the same thumbnail dimensions",
+      randomTile.width > 0 && Math.abs(firstTile.width - randomTile.width) < 1 &&
+      Math.abs(firstTile.height - randomTile.height) < 1);
+    check("Photos fill the grid from left to right in the current selection order",
+      $("fileListHead").hidden && folderHead.hidden && $("selectionStrip").hidden &&
+      $("viewPhotos").getAttribute("aria-pressed") === "true" && $("sortBy").value === "name" &&
+      firstTile.top === secondTile.top && firstTile.left < secondTile.left &&
+      galleryTiles().some(tile => tile.getBoundingClientRect().top > firstTile.top) &&
+      galleryIds().join() === ids(expectedGallery.items.slice(0, state.limit)).join());
+    $("sheetFoot").firstElementChild.scrollIntoView({block:"end"});
+    await wait(() => deliverGalleryPage, "scrolling loads the next gallery page");
+    pinnedSelection("Photos");
+    galleryTiles().at(-1).click();
+    step(1);
+    deliverGalleryPage();
+    await wait(() => state.shown?.id === expectedGallery.items[state.limit].id &&
+      galleryTiles().length === expectedGallery.total, "photo card and gallery continue across the same page boundary");
+    check("The gallery shows all matching photos in order and shares a pending page with the card",
+      galleryPageRequests === 1 && !$("sheetFoot").childElementCount &&
+      galleryIds().join() === ids(expectedGallery.items).join() && state.deck === listItems);
+    window.fetch = galleryFetch;
+    const cardTile = galleryTiles()[state.limit], cardPhoto = state.shown, savedComment = cardPhoto.comment;
+    check("Photos use the Timeline badge for RAW, ratings, tags and comments",
+      galleryTiles().some(tile => !tile.querySelector(".raw-badge").hidden) &&
+      galleryTiles().every((tile, i) => {
+        const photo = listItems[i];
+        return tile.querySelector(".raw-badge").hidden === !photo.has_raw &&
+          tile.querySelector(".timeline-badge").textContent === ratingBadgeText(effRating(photo)) &&
+          tile.querySelector(".timeline-tags-badge").hidden === !tagsOf(photo).length &&
+          tile.querySelector(".timeline-comment-badge").hidden === !photo.comment;
+      }));
+    await saveComment(cardPhoto, "Gallery comment");
+    check("Editing the open photo updates the comment indicator on its gallery tile",
+      !cardTile.querySelector(".timeline-comment-badge").hidden && cardTile.dataset.photoTooltip.includes("Gallery comment"));
+    await saveComment(cardPhoto, savedComment || "");
+    closeDetail();
+
+    state.filters = {};
+    change("sortBy", "sharpness");
+    const gallerySharpness = () => $("list").querySelector('[data-pid="2003"] .timeline-sharpness');
+    await wait(() => !ctl.selection && gallerySharpness(), "sorted gallery sharpness");
+    const sharpBadge = gallerySharpness();
+    const bounds = sharpBadge.getBoundingClientRect(), tileBounds = sharpBadge.parentElement.getBoundingClientRect();
+    check("Sharpness sorts show the same coloured centre and edge readings in the top right as Timeline",
+      [...sharpBadge.children].map(score => score.textContent).join() === "43.25,18" &&
+      [...sharpBadge.children].map(score => getComputedStyle(score).color).join(" / ") ===
+        "rgb(193, 223, 119) / rgb(255, 179, 115)" &&
+      bounds.top >= tileBounds.top && bounds.top <= tileBounds.top + 5 &&
+      bounds.right <= tileBounds.right && bounds.right >= tileBounds.right - 5);
+    change("sortBy", "taken");
+    await wait(() => !ctl.selection && gallerySharpness(), "gallery sorted by capture date");
+    check("Other gallery sorts hide the sharpness overlay", !gallerySharpness().getClientRects().length);
+    state.limit = selectionLimit;
+    state.filters = selectionFilters;
+    $("sortDir").click();
 
     let deliverObsoleteError, supersededSignal;
     failures.set("/api/stats", options => new Promise(resolve => {
@@ -373,6 +704,260 @@ SCRIPT = r"""
     window.fetch = fetchAPI;
     await setMark(shared, "great");
     closeDetail();
+
+    const sharedPanel = document.querySelector(".right");
+    $("pageIndepth").click();
+    await wait(() => $("depthX").options.length > 1, "In-depth options");
+    check("In-depth opens without a selected axis, measure or Selection",
+      !$("depthX").value && !$("depthY").value && !$("depthValue").value &&
+      $("depthResults").hidden && !sharedPanel.getClientRects().length);
+    const depthOption = (key, name) => [...$("depthFilters").querySelectorAll("input")]
+      .find(box => box.name === key && box.value === name);
+    const depthChoices = key => [...$("depthFilters").querySelectorAll('input[name="' + key + '"]')]
+      .filter(box => !box.parentElement.hidden).map(box => box.value);
+    check("Clear is visible and disabled with default filters",
+      $("depthClear").getClientRects().length && $("depthClear").disabled && $("depthClear").textContent === "Clear");
+    depthOption("year", "2019").click();
+    check("Year narrows all three equipment menus before choosing any axes",
+      depthChoices("brand").join() === "Brand A" && depthChoices("camera").join() === "Camera 00" &&
+      depthChoices("lens").join() === "Lens 00" && depthChoices("year").length === 2);
+    depthOption("year", "2020").click();
+    check("Adding a year expands equipment choices", depthChoices("brand").includes("Brand B"));
+    depthOption("brand", "Brand B").click();
+    check("Brand narrows cameras and lenses without losing the explicit year selection",
+      depthChoices("camera").join() === "Camera 01" && depthChoices("lens").includes("Lens 01") &&
+      !depthChoices("lens").includes("Lens 02") && depthChoices("brand").includes("Brand A") &&
+      depthOption("year", "2019").checked &&
+      depthOption("year", "2019").parentElement.classList.contains("depth-unmatched"));
+    depthOption("brand", "Brand B").closest("details").querySelector("button").click();
+    check("Clearing a brand restores all choices for both years",
+      depthChoices("camera").includes("Camera 02") &&
+      !depthOption("year", "2019").parentElement.classList.contains("depth-unmatched"));
+    $("depthClear").click();
+    depthOption("camera", "Camera 01").click();
+    check("Model narrows the year, brand and lens menus and leaves other models selectable",
+      depthChoices("year").join() === "2020" && depthChoices("brand").join() === "Brand B" &&
+      !depthChoices("lens").includes("Lens 02") && depthChoices("camera").includes("Camera 02"));
+    depthOption("camera", "Camera 02").click();
+    check("Multi-select combines compatible equipment", depthChoices("lens").includes("Lens 02") &&
+      depthChoices("lens").includes("Lens 01") && depthChoices("brand").includes("Brand A"));
+    depthOption("year", "2020").click();
+    depthOption("brand", "Brand B").click();
+    depthOption("lens", "Lens 01").click();
+    check("Clear is available with all four filters active", !$("depthClear").disabled &&
+      new Set(new FormData($("depthFilters")).keys()).size === 4);
+    $("depthClear").click();
+    check("Clear restores all four lists including unavailable choices",
+      $("depthClear").disabled && !$("depthFilters").querySelector("input:checked, input:disabled, label[hidden]") &&
+      [...$("depthFilters").querySelectorAll("summary span")].every(span => span.textContent === "All"));
+    change("depthX", "year");
+    change("depthY", "iso");
+    change("depthValue", "goodRated");
+    const heatCell = () => $("depthScroll").querySelector("tbody button");
+    await wait(heatCell, "whole catalogue heatmap");
+    check("The first year has 24 good, 8 bad and 8 unrated photos, independently of Statistics",
+      $("depthScroll").querySelector("thead th:nth-child(2)").textContent === "2019" &&
+      $("depthScroll").querySelector("tfoot td").textContent === "75.0%" &&
+      document.documentElement.scrollWidth <= innerWidth);
+    change("depthValue", "good");
+    check("Share of all photos includes unrated photos",
+      $("depthScroll").querySelector("tfoot td").textContent === "60.0%");
+    change("depthYExact", true);
+    await wait(() => heatCell() && !ctl.indepth, "exact ISO");
+    $("depthSwap").click();
+    await wait(() => heatCell() && !ctl.indepth, "swapped heatmap");
+    check("Swapping axes carries over exact grouping",
+      $("depthXExact").checked && !$("depthYExact").checked && $("depthX").value === "iso");
+    const heatHeading = index => $("depthScroll").querySelectorAll("thead button")[index];
+    const firstHeatRow = () => $("depthScroll").querySelector("tbody th").textContent;
+    let heatRequests = 0;
+    window.fetch = (url, options) => {
+      if (String(url).startsWith("/api/indepth/")) heatRequests++;
+      return fetchAPI(url, options);
+    };
+    const heatFooter = $("depthScroll").querySelector("tfoot").textContent;
+    heatHeading(1).click();
+    check("Sorting an ISO column puts the populated row above a missing cell",
+      firstHeatRow() === "2020" && heatHeading(1).parentElement.getAttribute("aria-sort") === "descending");
+    heatHeading(1).click();
+    check("Ascending order still places missing cells last",
+      firstHeatRow() === "2020" && heatHeading(1).parentElement.getAttribute("aria-sort") === "ascending");
+    heatHeading(1).click();
+    check("A third click restores year order and preserves the footer",
+      firstHeatRow() === "2019" && $("depthScroll").querySelector("tfoot").textContent === heatFooter);
+    heatHeading(0).click();
+    check("Row labels can be reversed", firstHeatRow() === "2020");
+    change("depthValue", "count");
+    heatHeading(3).click();
+    check("Totals sort numerically even with thousands separators",
+      firstHeatRow() === "2020" && heatHeading(3).parentElement.getAttribute("aria-sort") === "descending");
+    change("depthValue", "good");
+    check("Changing measure updates the order without a server request", firstHeatRow() === "2019" && !heatRequests);
+    heatHeading(2).click();
+    check("A missing ISO value is itself a sortable column", firstHeatRow() === "2019" && !heatRequests);
+    window.fetch = fetchAPI;
+    heatCell().click();
+    await wait(() => listItems.length && !ctl.selection && !ctl.random, "heatmap Selection");
+    check("Selection below the heatmap shows the 40 photos without ISO in 2019",
+      state.listTotal === 40 && listItems.every(it => it.taken.startsWith("2019")) &&
+      sharedPanel.getBoundingClientRect().top >= $("depthScroll").getBoundingClientRect().bottom &&
+      $("pathsCsv").href.includes("cell="));
+    heatHeading(1).click();
+    check("Sorting retains the selected cell and its original photos", firstHeatRow() === "2020" &&
+      $("depthScroll").querySelector('tbody button[aria-pressed=true]').closest("tr").querySelector("th").textContent === "2019" &&
+      state.listTotal === 40 && !ctl.selection);
+    heatHeading(0).click();
+    change("depthValue", "sharpness");
+    check("Unmeasured cell is distinct from a coloured reading",
+      heatCell().textContent === "—" && [...$("depthScroll").querySelectorAll("tbody button")]
+        .some(button => button.style.backgroundColor));
+    const depthCamera = depthOption("camera", "Camera 01").closest("details");
+    depthCamera.querySelector("summary").click();
+    const depthSearch = depthCamera.querySelector("input[type=search]");
+    depthSearch.value = "camera 0";
+    depthSearch.dispatchEvent(new Event("input"));
+    check("Equipment search narrows choices and fits the viewport",
+      depthCamera.open && depthOption("camera", "Camera 10").parentElement.hidden &&
+      !depthOption("camera", "Camera 01").parentElement.hidden &&
+      document.documentElement.scrollWidth <= innerWidth);
+    depthOption("camera", "Camera 01").click();
+    depthOption("camera", "Camera 02").click();
+    depthOption("year", "2020").click();
+    change("depthValue", "count");
+    await wait(() => heatCell() && !ctl.indepth, "filtered heatmap");
+    check("Multi-select applies both models and the year and closes the previous Selection",
+      !sharedPanel.getClientRects().length && depthCamera.querySelector("summary span").textContent === "2 selected" &&
+      $("depthScroll").querySelector("tbody th").textContent === "2020" &&
+      $("depthScroll").querySelectorAll("tbody tr").length === 1);
+    const expectedHeatCount = Number(heatCell().textContent);
+    heatCell().click();
+    await wait(() => listItems.length && !ctl.selection && !ctl.random, "filtered heatmap Selection");
+    check("Cell count and CSV filters match filtered photos", state.listTotal === expectedHeatCount &&
+      new Set(listItems.map(it => it.camera)).size === 2 &&
+      listItems.every(it => ["Camera 01","Camera 02"].includes(it.camera)) &&
+      new URL($("pathsCsv").href).searchParams.getAll("camera").length === 2);
+    $("depthClear").click();
+    await wait(() => heatCell() && !ctl.indepth, "clear heatmap filters");
+    check("Clear preserves axes, grouping and metric", $("depthClear").disabled && $("depthClear").getClientRects().length &&
+      $("depthXExact").checked && $("depthValue").value === "count" && heatCell().textContent === "40");
+    change("depthY", "lens");
+    await wait(() => heatCell() && !ctl.indepth, "paged heatmap");
+    const lensPageNext = () => $("depthPages").querySelector('[aria-label="Next Y values"]');
+    const firstLens = firstHeatRow();
+    lensPageNext().click();
+    const lastLens = $("depthScroll").querySelector("tbody tr:last-child th").textContent;
+    heatHeading(1).click();
+    check("Sorting ranks every row across Y pages and returns to the first page",
+      firstHeatRow() === lastLens && !lensPageNext().disabled && firstLens !== lastLens);
+    heatHeading(1).click();
+    heatHeading(1).click();
+    check("Clearing the column sort restores the original first page", firstHeatRow() === firstLens);
+    depthOption("lens", "Lens 00").click();
+    $("depthReset").click();
+    check("Reset clears filters, heatmap and Selection", !$("depthFilters").querySelector(":checked") &&
+      $("depthResults").hidden && !sharedPanel.getClientRects().length);
+    $("pageTasks").click();
+    await wait(() => $("ratingChoices").childElementCount && !$("downloadPaths").matches('[aria-disabled="true"]') &&
+      !ctl.selection && listItems.length, "Tasks Selection");
+    const filtersBox = $("tasks").querySelector(".tasks-toolbar").getBoundingClientRect();
+    const taskBox = $("tasks").querySelector(".task-actions").getBoundingClientRect();
+    const tasksSelection = sharedPanel.getBoundingClientRect();
+    check("Tasks uses the Statistics Selection with filters above the task actions",
+      sharedPanel === document.querySelector(".right") && $("statisticsPanel").hidden && !$("tasks").hidden &&
+      Math.abs(taskBox.top - filtersBox.bottom) < 1 &&
+      (innerWidth > 1000 ? Math.abs(filtersBox.height - taskBox.height) < 1 &&
+        taskBox.right <= tasksSelection.left && filtersBox.top === tasksSelection.top : tasksSelection.top >= taskBox.bottom) &&
+      $("sortDir").textContent === "↓" && !new URLSearchParams(listPhotoQuery).has("camera"));
+    const taskFilterLabels = ["ratingFilter", "tagsFilter", "extraType", "centreFilter", "edgeFilter",
+      "colorFilter", "contrastFilter"].map(id => ($(id).querySelector("summary") || $(id)).getBoundingClientRect());
+    const selectedFilter = id => $(id).querySelector(".filter-selected");
+    check("Tasks filter rows stack vertically and hide empty selections",
+      taskFilterLabels.every((box, i) => i === 0 || box.top >= taskFilterLabels[i - 1].bottom) &&
+      [...$("taskFilters").querySelectorAll(".filter-selected")].every(value => value.hidden));
+    const taskRatings = [...$("ratingChoices").querySelectorAll('input[value="great"],input[value="5"]')];
+    taskRatings.forEach(input => input.click());
+    check("Tasks shows the names of multiple selected ratings",
+      taskRatings.length === 2 && !selectedFilter("ratingFilter").hidden &&
+      selectedFilter("ratingFilter").textContent === taskRatings.map(input => input.parentElement.textContent).join(", "));
+    taskRatings.forEach(input => input.click());
+    const [taskCentreMin, taskCentreMax] = $("centreFilter").querySelectorAll('input[type="range"]');
+    const [taskEdgeMin, taskEdgeMax] = $("edgeFilter").querySelectorAll('input[type="range"]');
+    check("Both Tasks sharpness scales run from 0 to 100",
+      [taskCentreMin, taskCentreMax, taskEdgeMin, taskEdgeMax].every(input => input.min === "0" && input.max === "100") &&
+      taskCentreMax.value === "100" && taskEdgeMax.value === "100");
+    setRangeInput(taskCentreMin, 42);
+    setRangeInput(taskCentreMax, 44);
+    setRangeInput(taskEdgeMin, 17);
+    setRangeInput(taskEdgeMax, 18);
+    await wait(() => !ctl.selection && listItems.length === 1 && listItems[0].id === 2003,
+      "numeric Tasks sharpness filters");
+    const sharpnessQuery = new URL($("downloadPaths").href).searchParams;
+    check("Tasks filters by numeric bounds and shows their sharpness labels",
+      selectedFilter("centreFilter").textContent === "42 · sharp – 44 · sharp" &&
+      selectedFilter("edgeFilter").textContent === "17 · soft – 18 · soft" &&
+      taskCentreMin.getAttribute("aria-valuetext") === "42 · sharp" &&
+      ["sharp_center_min", "sharp_center_max", "sharp_edge_min", "sharp_edge_max"]
+        .map(key => sharpnessQuery.get(key)).join(",") === "42,44,17,18");
+    $("resetFilters").click();
+    check("Reset restores the full Tasks sharpness scales",
+      [taskCentreMin, taskEdgeMin].every(input => input.value === "0") &&
+      [taskCentreMax, taskEdgeMax].every(input => input.value === "100") &&
+      selectedFilter("centreFilter").hidden && selectedFilter("edgeFilter").hidden &&
+      !tasksPage.params().size);
+    $("tagsFilter").open = true;
+    const baseTag = () => $("tagChoices").querySelector('input[value="base"]');
+    await wait(baseTag, "Tasks tag options");
+    baseTag().click();
+    await wait(() => !ctl.selection && listItems.length === 40 && stripItems.length &&
+      stripItems.every(photo => tagsOf(photo).includes("base")), "filtered Tasks Selection");
+    const tagSelection = selectedFilter("tagsFilter"), tagLabel = $("tagsFilter").querySelector("summary > span");
+    check("Tasks shows the selected tag beside its label or below it on narrow screens",
+      !tagSelection.hidden && tagSelection.textContent === "base" &&
+      (innerWidth <= 460 ? tagSelection.offsetTop > tagLabel.offsetTop :
+        tagSelection.getBoundingClientRect().left > tagLabel.getBoundingClientRect().left));
+    check("Task filters update the file rows and both path exports",
+      listItems.every(photo => tagsOf(photo).includes("base")) &&
+      [$("pathsCsv"), $("downloadPaths")].every(link => {
+        const url = new URL(link.href);
+        return url.pathname === "/api/tasks/export/paths" && url.searchParams.get("tag") === "base";
+      }));
+    change("extraType", "camera");
+    $("extraFilter").open = true;
+    const taskCamera = () => [...$("extraChoices").querySelectorAll("button")]
+      .find(choice => choice.textContent.startsWith("Camera 00"));
+    await wait(taskCamera, "Tasks camera options");
+    taskCamera().click();
+    check("Tasks shows the selected extra filter value",
+      !selectedFilter("extraFilter").hidden && selectedFilter("extraFilter").textContent === "Camera 00");
+    change("extraType", "");
+    await wait(() => !ctl.selection && listItems.length === 40, "cleared Tasks extra filter");
+    $("viewFolders").click();
+    await wait(() => !ctl.selection && $("list").querySelector(".frow"), "Tasks folders");
+    $("list").querySelector(".frow").click();
+    await wait(() => !ctl.selection && !$("downloadPaths").matches('[aria-disabled="true"]') &&
+      $("list").querySelector(".frow.on"), "Task folder filter");
+    $("includeRaw").click();
+    const downloadQuery = new URL($("downloadPaths").href).searchParams;
+    check("Task export includes the folder selection and optional paired RAW files",
+      downloadQuery.get("tag") === "base" && downloadQuery.get("folder") === "bulk" &&
+      downloadQuery.get("include_raw") === "1");
+    $("viewPhotos").click();
+    await wait(() => !ctl.selection && $("list").querySelector(".timeline-photo"), "Tasks photos");
+    $("list").querySelector(".timeline-photo").click();
+    check("Tasks opens the shared photo card from the filtered gallery",
+      state.shown?.folder === "bulk" && $("detail").querySelector(".notebox textarea") &&
+      $("detail").querySelector(".path").textContent === state.shown.path);
+    closeDetail();
+    $("resetFilters").click();
+    check("Reset hides every selected value in Tasks",
+      [...$("taskFilters").querySelectorAll(".filter-selected")].every(value => value.hidden) &&
+      $("taskFolderFilter").hidden && !tasksPage.params().size);
+    $("pageStats").click();
+    await wait(() => !ctl.selection && listItems.length && !ctl.random, "Statistics Selection restored");
+    check("Statistics restores its own filters and Selection controls after Tasks",
+      $("tasks").hidden && !$("statisticsPanel").hidden && $("sortDir").textContent === "↑" &&
+      !new URLSearchParams(listPhotoQuery).has("tag") &&
+      new URLSearchParams(listPhotoQuery).get("camera") === shared.camera);
     state.filters = {}; await load();
     await wait(() => !ctl.selection && !ctl.random, "unfiltered Statistics restored");
     $("pageTimeline").click();
@@ -462,7 +1047,7 @@ SCRIPT = r"""
     };
     try {
       duplicateControl.querySelector(".duplicate-group-toggle").click();
-      await wait(() => duplicateControl.querySelector('[role="status"]').textContent.includes("Restart the PhotoStats server"),
+      await wait(() => duplicateControl.querySelector('[role="status"]').textContent.includes("Restart the PhotoArchiveMax server"),
         "duplicate group explains how to recover from an older server");
       check("A missing duplicate route asks to restart the server", !duplicateControl.querySelector(".duplicate-group-toggle").disabled);
       duplicateRouteReady = true;
@@ -1085,6 +1670,7 @@ SCRIPT = r"""
     await wait(thumbsIdle, "Timeline thumbnail queue idle before switching views");
     const timelineTileWidth = row.querySelector(".timeline-photo[data-pid]").getBoundingClientRect().width;
     check("The Portfolio toggles are hidden in Timeline", portfolioOptions().every(input => !input.getClientRects().length));
+    change("timelineShowSharpness", true);
     change("timelineView", "portfolio"); await settled();
     if (innerWidth >= 1920) check("The wide Portfolio toolbar fits on one line", toolbarOnOneLine());
     helpButton.click();
@@ -1101,6 +1687,10 @@ SCRIPT = r"""
       defaultPortfolio.cells.every(cell => cell.width === 1 && cell.height === 1) &&
       !defaultPortfolio.entries.some(entry => entry.portfolioDate) && !$("portfolioOutlines") && !$("portfolioFillers") &&
       !!row.querySelector(".timeline-badge:not([hidden])"));
+    check("Ordinary Portfolio tiles use the same sharpness palette as Timeline",
+      $("timelineShowSharpness").checked && visibleSharpness(26, "55", "12") && visibleSharpness(27, "23", "0") &&
+      sharpnessColors(26) === "rgb(130, 221, 156) / rgb(255, 179, 115)" &&
+      sharpnessColors(27) === "rgb(245, 215, 107) / rgb(255, 133, 133)");
     const defaultThumb = row.querySelector(".timeline-photo[data-pid]");
     check("The default Portfolio grid shows the capture timestamp in the tooltip",
       defaultThumb.dataset.photoTooltip.split("\n").includes("Taken: " + photos.get(Number(defaultThumb.dataset.pid)).taken));
@@ -1330,6 +1920,20 @@ SCRIPT = r"""
       const index = portfolioDay.allItems.findIndex(item => item.id === id);
       return index >= 0 && tileSpans(portfolioLayout, portfolioDay.portfolioLayout.boxes[index], 4, 4);
     }));
+    for (const [id, scores] of [[26, ["55", "12"]], [27, ["23", "0"]]]){
+      if (!sharpnessBadge(id)){
+        const box = photoTimeline.portfolioStream.photos.get(id);
+        scrollTo(0, scrollY + $("timelineStage").getBoundingClientRect().top + box.top);
+        schedulePhotoTimeline();
+        await wait(() => sharpnessBadge(id), "sharpness tile mounted after scrolling");
+      }
+      const width = sharpnessBadge(id).parentElement.getBoundingClientRect().width;
+      const large = width > photoTimeline.portfolioStream.base + 1;
+      check(`Portfolio shows measured sharpness on an ${id === 26 ? "enlarged" : "ordinary"} tile`,
+        visibleSharpness(id, ...scores) && large === (id === 26));
+    }
+    change("timelineShowSharpness", false);
+    row = await revealDay(portfolioDay);
     const rotatedPhoto = {id:-1, mark:"great", width:6000, height:4000};
     portfolioThumbnailLoaded(rotatedPhoto, {naturalWidth:400, naturalHeight:600});
     check("Transposed thumbnails select the portrait grid size", portfolioTileSize(rotatedPhoto).width === 3 &&
@@ -2647,7 +3251,7 @@ def main():
             print("SKIP: no installed Chromium browser")
             return 0
         parser.error("No installed Chromium browser; pass --browser")
-    with tempfile.TemporaryDirectory(prefix="photostats-timeline-browser-") as folder:
+    with tempfile.TemporaryDirectory(prefix="PhotoArchiveMax-timeline-browser-") as folder:
         app.DB_PATH = str(Path(folder) / "fixture.db")
         app.CACHE_DIR = str(Path(folder) / "thumbs")
         make_fixture(app.DB_PATH)
@@ -2658,15 +3262,21 @@ def main():
                         "CASE WHEN id % 5 = 0 THEN '12:00:00' ELSE "
                         "printf('%02d:%02d:%02d', (id*137/3600)%24, (id*137/60)%60, (id*137)%60) END")
             con.execute("UPDATE photos SET iso=400, shutter='1/125'")
+            con.execute("UPDATE photos SET lat=55.75, lon=37.62+id/10000.0 WHERE id IN (75,150)")
             con.execute("UPDATE photos SET color_hex=CASE WHEN id%2=0 THEN '#68765b' ELSE '#836147' END WHERE id <= 1030")
             con.execute("UPDATE photos SET width=CASE WHEN id%3=0 THEN 800 ELSE 1200 END, "
                         "height=CASE WHEN id%3=1 THEN 1800 ELSE 800 END")
             con.execute("UPDATE photos SET sharp_center=55, sharp_edge=12 WHERE id IN (25, 26)")
+            con.execute("UPDATE photos SET sharp_center=43.25, sharp_edge=18 WHERE id=2003")
+            con.execute("UPDATE photos SET sharp_edge=0 WHERE id IN (27, 2002)")
+            con.execute("UPDATE photos SET sharp_center=23 WHERE id=27")
             con.executemany("INSERT INTO photos(id,path,filename,ext,size,taken,year,month,ym,mark,camera,lens) "
                             "VALUES (?,?,?,'jpg',1000,?,2019,1,'2019-01',?,'Camera 00','Lens 00')",
                             [(3001+i, f"bulk/{i}.jpg", f"bulk-{i}.jpg", f"2019-01-01 12:00:{i:02d}",
                               "great" if i < 24 else "bad" if i < 32 else None) for i in range(40)])
             con.executemany("INSERT INTO photo_tags VALUES (?,'base')", [(3001+i,) for i in range(40)])
+            con.execute("UPDATE photos SET brand=CASE WHEN camera='Camera 01' THEN 'Brand B' ELSE 'Brand A' END")
+            con.execute("UPDATE photos SET folder=substr(path,1,instr(path,'/')-1)")
             con.executemany("UPDATE photos SET pair_stem=?, date_src='exif' WHERE id=?",
                             [(raw_pairs.stem(filename), pid) for pid, filename in
                              con.execute("SELECT id, filename FROM photos").fetchall()])
@@ -2736,13 +3346,13 @@ def main():
 
         @app.app.get("/__timeline_test")
         def harness():
-            source = (Path(app.APP_DIR) / "web/index.html").read_text(encoding="utf-8")
+            source = app.index()
             source = source.replace("<script>", EARLY_SCRIPT + "<script>", 1)
             return Response(source.replace("</body>", SCRIPT + "</body>"), mimetype="text/html")
 
         @app.app.get("/__thumbnail_cache_test")
         def thumbnail_cache_harness():
-            source = (Path(app.APP_DIR) / "web/index.html").read_text(encoding="utf-8")
+            source = app.index()
             return Response(source.replace("</body>", THUMB_CACHE_SCRIPT + "</body>"), mimetype="text/html")
 
         server = make_server("127.0.0.1", 0, app.app, threaded=True, request_handler=QuietHandler)

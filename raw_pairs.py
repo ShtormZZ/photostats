@@ -1,4 +1,4 @@
-# photostats — statistics for a personal photo archive
+# PhotoArchiveMax — statistics for a personal photo archive
 # Copyright (C) 2026 Sergey Inyutin
 # SPDX-License-Identifier: AGPL-3.0-only
 """Indexed RAW/JPEG pairing across the catalogue, independent of folders."""
@@ -12,6 +12,8 @@ RAW_EXT = {
     ".rw2", ".raf", ".dng", ".pef", ".ptx", ".raw", ".rwl", ".3fr", ".fff",
     ".iiq", ".erf", ".mos", ".mrw", ".x3f", ".srw", ".kdc", ".dcr", ".mef",
 }
+COMPANION_MATCH = ("raw.pair_stem = jpeg.pair_stem AND raw.taken = jpeg.taken "
+                   "AND jpeg.has_raw = 1 AND raw.raw_hidden = 1")
 
 
 def stem(filename):
@@ -26,9 +28,8 @@ def files_for(con, photo_ids):
         return {}
     rows = con.execute(
         "SELECT jpeg.id, raw.id, raw.path FROM visible_photos AS jpeg JOIN photos AS raw "
-        "ON raw.pair_stem = jpeg.pair_stem AND raw.taken = jpeg.taken "
+        f"ON {COMPANION_MATCH} "
         f"WHERE jpeg.id IN ({','.join('?' for _ in photo_ids)}) "
-        "AND jpeg.has_raw = 1 AND raw.raw_hidden = 1 "
         "ORDER BY raw.path COLLATE NOCASE, raw.path, raw.id", list(photo_ids))
     result = {}
     for photo_id, raw_id, path in rows:

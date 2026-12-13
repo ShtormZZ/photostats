@@ -1,0 +1,172 @@
+/* PhotoArchiveMax - Copyright (C) 2026 Sergey Inyutin. SPDX-License-Identifier: AGPL-3.0-only */
+
+.right{border-left:1px solid var(--line);padding:0 20px 20px;position:sticky;
+  top:var(--topbar,57px);height:calc(100vh - var(--topbar,57px));
+  overflow-y:auto;scrollbar-gutter:stable;min-width:0}
+
+/* ---------- preview strip ---------- */
+.selection-header{position:sticky;top:var(--selection-top,0px);z-index:4;
+  padding:20px 0 12px;background:var(--ground)}
+.selection-extras{display:flow-root}
+.right:has(#viewFiles.on,#viewFolders.on){--selection-sticky-extras-height:var(--selection-extras-height,0px)}
+.right:has(#viewFiles.on,#viewFolders.on) .selection-extras{position:sticky;
+  top:calc(var(--selection-top,0px) + var(--selection-header-height,0px));
+  z-index:3;background:var(--ground)}
+.right:has(#viewFiles.on,#viewFolders.on) .strip{
+  /* Keep room for the export row, column headings and file list in short windows. */
+  max-height:max(72px,calc(100dvh - var(--topbar,57px) - var(--selection-header-height,0px) - 180px));
+  overflow-y:auto;scrollbar-width:thin}
+.sheet-head{display:flex;align-items:baseline;gap:12px;margin-bottom:12px}
+/* A selection held back while a pass runs (holdSelection) keeps only its head
+   and the note in place of the rest. */
+#held{display:none}
+.right.held > :not(.selection-header),.right.held .selection-controls{display:none}
+.right.held > #held{display:block}
+.right.held .sheet-head{margin-bottom:0}
+.seltools{display:flex;align-items:center;gap:6px;margin:0 0 12px}
+.selection-controls{flex-wrap:wrap;margin:0}
+.selection-views,.selection-sort{display:flex;align-items:center;gap:6px}
+.selection-sort{margin-left:auto}
+.seltools .sortlab{font-family:var(--data);font-size:11px;color:var(--muted)}
+/* The export is a link, so that the browser saves the file rather than the page
+   having to. It is boxed like the buttons beside it, and the underline a link
+   carries by default would read as a second border inside the first. */
+#pathsCsv{text-decoration:none;white-space:nowrap}
+#pathsCsv:hover{border-color:var(--safelight);color:var(--safelight)}
+.seltools select{background:var(--ground);border:1px solid var(--line);border-radius:3px;
+  color:var(--paper);font-size:12px;padding:3px 6px}
+.frow{display:grid;gap:10px;align-items:baseline;
+  padding:5px 6px;border-bottom:1px solid #232128;text-align:left;width:100%}
+.frow:hover:not(:disabled){background:#26242D}
+.frow .fpath{font-family:var(--data);font-size:11.5px;color:var(--paper);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl}
+.frow .fspan{font-family:var(--data);font-size:10.5px;color:var(--emulsion);white-space:nowrap}
+.frow .fnum{font-family:var(--data);font-size:12px;color:var(--muted);white-space:nowrap}
+.fnum{text-align:right}
+.selection-photos,.strip{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}
+.selection-photos .empty{grid-column:1/-1}
+.strip-head{display:flex;align-items:center;gap:10px;margin:0 0 7px}
+.strip-head .lbl{font-family:var(--display);font-size:11px;letter-spacing:.16em;
+  text-transform:uppercase;color:var(--muted)}
+.strip-head .toggle:disabled{opacity:.5;cursor:default}
+.strip{margin-bottom:18px}
+/* The cell is wrapped rather than holding the rating itself: a button inside a
+   button is invalid markup, and every click on a star would open the photo. */
+.cellwrap{position:relative}
+/* Scoped to the wrapper on purpose. "cell" is a word two different things want,
+   and an unscoped rule turned the place count in the Where panel into a
+   full-width square of empty thumbnail. */
+.cellwrap .cell{position:relative;display:block;width:100%;aspect-ratio:1;
+  background:var(--frame) no-repeat center/cover;
+  border-radius:2px;overflow:hidden;padding:0;border:1px solid transparent}
+.cellwrap .cell.in{background-color:#0E0D11}
+.cellwrap .cell:hover{border-color:var(--safelight)}
+.cellwrap .cell .noimg{position:absolute;inset:0;display:flex;align-items:center;
+  justify-content:center;font-family:var(--data);font-size:10px;color:var(--muted)}
+.cellwrap .cell.in .noimg{display:none}
+.cellwrap .cell .cap{position:absolute;left:0;right:0;bottom:0;padding:2px 4px;
+  font-family:var(--data);
+  font-size:9px;background:linear-gradient(transparent,rgba(10,9,13,.92));color:var(--paper);
+  text-align:left;opacity:0;transition:opacity .15s;white-space:nowrap;overflow:hidden}
+.cellwrap .cell:hover .cap{opacity:1}
+.cellwrap .cell > .raw-badge{position:absolute;left:4px;bottom:4px;pointer-events:none}
+.cellwrap .cell.has-raw .cap{bottom:24px}
+/* The comment is only a mark over the picture: the text can use the preview or card, and a
+   caption over a 120-pixel thumbnail would cover the thing being captioned. It
+   stays visible without hovering, like a rating that has been set. */
+.cellwrap .cell .note{position:absolute;right:4px;bottom:3px;z-index:1;pointer-events:none}
+/* Rating a batch is quicker over the pictures than down the list, so the strip
+   carries the control too. A cell is about 120 px wide, which the full control
+   does not fit into, so here it loses its dividers and its "from EXIF" note.
+   Until the cell is hovered only the rating actually set is shown — the whole
+   row of empty stars over every thumbnail buried the photographs. */
+.cellwrap .rate{position:absolute;left:0;right:0;top:0;justify-content:center;
+  padding:3px 0 5px;background:linear-gradient(rgba(10,9,13,.92),transparent);
+  opacity:0;transition:opacity .15s}
+.cellwrap:hover .rate,.cellwrap .rate:focus-within,.cellwrap .rate.set{opacity:1}
+.cellwrap .rate .lab,.cellwrap .rate .sep{display:none}
+/* The glyphs sit on top of the photograph, and a photograph can be any colour —
+   the shadow is what keeps a red cross legible over a white frame. */
+.cellwrap .rate button{font-size:11px;padding:0 1px;transition:opacity .15s;
+  text-shadow:0 1px 2px rgba(10,9,13,.9)}
+.cellwrap .rate .star{font-size:12px}
+.cellwrap .rate .bad{font-size:12px;padding-right:3px}
+.cellwrap .rate .great{font-size:9px;padding-left:3px}
+.cellwrap .rate.set button:not(.on){opacity:0}
+.cellwrap:hover .rate button,.cellwrap .rate:focus-within button{opacity:1}
+
+/* ---------- text list ---------- */
+.lhead,.lrow{display:grid;
+  grid-template-columns:112px minmax(70px,1.1fr) minmax(0,.9fr) 1fr 1fr 46px;
+  gap:10px;align-items:baseline;padding:4px 6px;text-align:left;width:100%}
+.lhead{font-family:var(--display);font-size:10px;letter-spacing:.12em;text-transform:uppercase;
+  color:var(--muted);border-bottom:1px solid var(--line);padding-bottom:7px;
+  position:sticky;top:calc(var(--selection-top,0px) + var(--selection-header-height,0px) +
+    var(--selection-sticky-extras-height,0px));
+  background:var(--ground);z-index:2}
+.lhead.fhead,.frow{grid-template-columns:minmax(0,1fr) 8.5rem 4.5rem}
+.lrow{font-size:12.5px;border-bottom:1px solid #232128}
+.lrow:hover{background:#26242D}
+.lrow span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lrow .c-time{font-family:var(--data);font-size:11.5px;color:var(--muted)}
+.lrow .c-fl{font-family:var(--data);font-size:11.5px;color:var(--muted);text-align:right}
+.lrow .c-cam,.lrow .c-lens{color:var(--muted)}
+.lrow:hover .c-cam,.lrow:hover .c-lens{color:var(--paper)}
+/* Tags in the list are read-only, and in the same yellow the rating uses: both
+   are things you put there yourself, and that is worth seeing at a glance while
+   working down a list the rest of which came out of the files. */
+.lrow .c-tags{font-size:11.5px;color:var(--safelight)}
+/* The same yellow for the same reason. The icon follows the name, and the name
+   is a box of its own inside the cell so that it is the name the ellipsis
+   clips: with both in one run of text, a long name would push the icon out of
+   sight exactly where the row has the least room. */
+.lrow .c-name{display:flex;align-items:baseline;min-width:0}
+.lrow .c-name .nm{flex:0 1 auto;min-width:0}
+.lrow .c-name .note{flex:none}
+.lrow .c-name .raw-badge,.meta h3 .raw-badge{margin-left:6px}
+.note{display:inline-block;width:11px;height:11px;color:var(--safelight);
+  vertical-align:-1px;margin-left:5px;filter:drop-shadow(0 1px 1px rgba(10,9,13,.9))}
+.note svg{display:block;width:100%;height:100%}
+.note[hidden]{display:none}
+.cellwrap .cell .note{margin:0;width:13px;height:13px}
+.lrow.open{background:#2C2A34}
+/* Files sharing a name but differing in size are different groups. Without the
+   rule they sit flush together and look like a duplicate found in error. */
+.lrow.gsep{border-top:1px solid var(--line)}
+.lexp{display:flex;gap:12px;padding:10px 6px 14px;border-bottom:1px solid var(--line);
+  align-items:flex-start}
+.lexp .pic{width:112px;height:112px;flex:none;border-radius:2px;padding:0;
+  background:var(--frame) no-repeat center/cover;border:1px solid transparent;
+  position:relative;overflow:hidden}
+.lexp .pic:hover{border-color:var(--safelight)}
+.lexp .pic .noimg{position:absolute;inset:0;display:flex;align-items:center;
+  justify-content:center;font-family:var(--data);font-size:10px;color:var(--muted)}
+.lexp .pic.in .noimg{display:none}
+.lexp .info{min-width:0;flex:1;display:flex;flex-direction:column;gap:7px}
+.lexp .facts{display:flex;flex-direction:column;gap:3px;font-size:12.5px;line-height:1.35}
+.lexp .facts div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--paper)}
+.lexp .facts div:first-child{font-family:var(--data);color:var(--muted)}
+.lexp .path{font-family:var(--data);font-size:10.5px;color:var(--muted);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.duplicate-group,.duplicate-paths{display:flex;flex-direction:column;gap:4px;min-width:0}
+.duplicate-group > .act2{align-self:flex-start}
+.duplicate-group [role="status"]{font-size:11px;color:var(--muted)}
+.duplicate-group [role="status"]:empty,.duplicate-paths:empty{display:none}
+.duplicate-paths .act2{text-align:left;overflow-wrap:anywhere;font-family:var(--data)}
+.acts2{display:flex;flex-wrap:wrap;gap:6px}
+.act2{border:1px solid var(--line);border-radius:2px;padding:4px 8px;font-size:11.5px;
+  color:var(--muted)}
+.act2:hover{border-color:var(--safelight);color:var(--safelight)}
+.empty{color:var(--muted);font-size:13px;line-height:1.6;padding:30px 0}
+
+@media (max-width:760px){
+  .lhead,.lrow{grid-template-columns:100px 1fr 46px}
+  .lhead .c-cam,.lhead .c-lens,.lhead .c-tags,
+  .lrow .c-cam,.lrow .c-lens,.lrow .c-tags{display:none}
+  .selection-photos,.strip{grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+
+@media (max-width:1000px){
+  .right{--selection-top:var(--topbar,57px);border-left:0;border-top:1px solid var(--line);
+    position:static;height:auto;overflow:visible}
+}

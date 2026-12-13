@@ -1,0 +1,69 @@
+<!-- PhotoArchiveMax - Copyright (C) 2026 Sergey Inyutin. SPDX-License-Identifier: AGPL-3.0-only -->
+  <aside class="right">
+    <div class="selection-header" id="selectionHeader">
+      <div class="sheet-head">
+        <div class="card-title">Selection</div>
+        <div class="grow"></div>
+        <div class="card-note" id="sheetNote"></div>
+      </div>
+      <div class="seltools selection-controls">
+        <div class="selection-views" role="group" aria-label="Selection view">
+          <button class="toggle on" id="viewFiles" aria-pressed="true">files</button>
+          <button class="toggle" id="viewFolders" aria-pressed="false">folders</button>
+          <button class="toggle" id="viewPhotos" aria-pressed="false">photos</button>
+        </div>
+        <div class="selection-sort">
+          <label class="sortlab" for="sortBy">sort</label>
+          <select id="sortBy">
+            <option value="taken">taken</option>
+            <option value="name">file name</option>
+            <option value="size">file size</option>
+            <option value="camera">camera</option>
+            <option value="folder">folder</option>
+            <option value="rating">rating</option>
+            <option value="sharpness">sharpness</option>
+            <option value="sharp_center">sharpness, centre</option>
+            <option value="sharp_edge">sharpness, edges</option>
+          </select>
+          <button class="toggle" id="sortDir" title="Reverse order">↑</button>
+        </div>
+      </div>
+    </div>
+    <div id="held"></div>
+    <div class="selection-extras" id="selectionExtras">
+      <div class="seltools">
+        <!-- A list to hand to something else. Nothing here touches a file: the
+             paths go out as CSV and what happens next is the next program's. -->
+        <a class="toggle" id="pathsCsv" href="#" download
+           title="The full path of every photo in this selection, one per line">export paths as CSV</a>
+        <div class="card-note">one path per line — for the program that copies or
+          deletes them. This one never does.</div>
+      </div>
+
+      <div id="selectionStrip">
+        <div class="strip-head">
+          <span class="lbl">Random photos</span>
+          <div class="grow"></div>
+          <button class="toggle" type="button" id="stripToggle" aria-expanded="true"
+                  aria-controls="stripContent" aria-label="Hide random photos">hide</button>
+          <button class="toggle" id="reshuffle">others</button>
+        </div>
+        <div id="stripContent">
+          <p class="load-error" id="stripError" role="status"></p>
+          <div class="strip" id="strip"></div>
+        </div>
+      </div>
+    </div>
+
+    <p class="load-error" id="listError" role="status"></p>
+    <div class="lhead" id="fileListHead">
+      <span>Taken</span><span>File</span><span class="c-tags">Tags</span>
+      <span class="c-cam">Camera</span>
+      <span class="c-lens">Lens</span><span id="flHead" style="text-align:right">mm</span>
+    </div>
+    <div class="lhead fhead" id="folderListHead" hidden>
+      <span>Folder path</span><span>Date range</span><span class="fnum">Photos</span>
+    </div>
+    <div id="list"></div>
+    <div id="sheetFoot"></div>
+  </aside>

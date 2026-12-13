@@ -1,0 +1,56 @@
+<!-- PhotoArchiveMax - Copyright (C) 2026 Sergey Inyutin. SPDX-License-Identifier: AGPL-3.0-only -->
+<main id="indepth" hidden>
+  <div class="depth-heading">
+    <h1>In-depth</h1>
+    <span id="depthScope">Whole archive</span>
+    <span class="grow"></span>
+    <button class="tool" id="depthClear" type="button" disabled
+            title="Clear year and equipment filters, keeping the heatmap settings">Clear</button>
+    <button class="tool" id="depthReset" type="button"
+            title="Reset all filters, axes and heatmap settings">Reset</button>
+  </div>
+  <form id="depthFilters" autocomplete="off" aria-label="Heatmap filters"></form>
+  <form id="depthControls" autocomplete="off">
+    <div class="depth-field">
+      <label for="depthX">X axis</label>
+      <label hidden><input type="checkbox" id="depthXExact"> Exact values</label>
+      <select id="depthX"><option value="">Choose columns</option></select>
+    </div>
+    <button id="depthSwap" type="button" class="tool" title="Swap axes" aria-label="Swap axes">⇄</button>
+    <div class="depth-field">
+      <label for="depthY">Y axis</label>
+      <label hidden><input type="checkbox" id="depthYExact"> Exact values</label>
+      <select id="depthY"><option value="">Choose rows</option></select>
+    </div>
+    <div class="depth-field">
+      <label for="depthValue">Value</label>
+      <select id="depthValue"><option value="">Choose a measure</option></select>
+    </div>
+  </form>
+  <div class="depth-info">
+    <span id="depthStatus" role="status">Choose both axes and a value to build a heatmap.</span>
+    <button type="button" class="tool" id="depthRetry" hidden>Retry</button>
+    <div class="grow"></div>
+    <label hidden id="depthLogLabel"><input type="checkbox" id="depthLog" autocomplete="off"> Log scale</label>
+    <label hidden id="depthMinLabel">Minimum photos per cell
+      <input id="depthMin" type="number" min="1" step="1" value="1" autocomplete="off">
+    </label>
+  </div>
+  <section id="depthResults" aria-label="Heatmap" hidden>
+    <div class="depth-key">
+      <div id="depthLegend"></div>
+      <div id="depthPages"></div>
+    </div>
+    <div id="depthScroll" tabindex="0" role="region" aria-label="Scrollable heatmap"></div>
+    <div class="depth-info">
+      <span id="depthGuide"></span>
+      <span>Click a column heading to sort rows. Choose a cell to see its photos below.</span>
+    </div>
+  </section>
+  <div id="depthChosen" hidden>
+    <strong id="depthCellName"></strong>
+    <button class="tool" type="button" id="depthFolder" hidden></button>
+    <button class="tool" type="button" id="depthClose">Close selection</button>
+  </div>
+  <div id="depthTip" role="tooltip" hidden></div>
+</main>

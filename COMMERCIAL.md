@@ -1,6 +1,6 @@
 # Commercial licensing
 
-photostats is free software under the [GNU Affero General Public License v3](LICENSE).
+PhotoArchiveMax is free software under the [GNU Affero General Public License v3](LICENSE).
 That licence is deliberately strong: if you build on this code, or run it as a
 service that other people reach over a network, you have to release your whole
 work — including your changes — under the AGPL as well.

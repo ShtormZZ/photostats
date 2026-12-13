@@ -1,44 +1,29 @@
 <!DOCTYPE html>
-<!-- photostats — Copyright (C) 2026 Sergey Inyutin
+<!-- PhotoArchiveMax — Copyright (C) 2026 Sergey Inyutin
      Licensed under the GNU AGPL v3; see LICENSE. Commercial licensing: COMMERCIAL.md
      SPDX-License-Identifier: AGPL-3.0-only -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>photostats — statistics</title>
+<title>PhotoArchiveMax — statistics</title>
 <!-- The tab gets the ico, not the vector, although the vector is right here:
      browsers prefer svg and then draw it at 16 pixels, where the viewfinder
      corners run together with the bars. In the ico those same 16 and 24 are
      drawn separately — bars only, no frame. tools/make_icon.py builds it all. -->
 <link rel="icon" href="favicon.ico" sizes="16x16 24x24 32x32 48x48 64x64 128x128 256x256">
 <link rel="apple-touch-icon" href="icon.png">
+<link rel="stylesheet" href="/shared.css">
+<link rel="stylesheet" href="/selection.css">
+<link rel="stylesheet" href="/tasks.css">
+<link rel="stylesheet" href="/indepth.css">
 <style>
-:root{
-  --ground:#16151A; --panel:#1E1D24; --frame:#2C2A34; --line:#3A3745;
-  --paper:#EDE8DF; --muted:#8B8598; --emulsion:#5C5769; --safelight:#E39B33;
-  --display:"Bahnschrift","Segoe UI Semibold","Segoe UI",system-ui,sans-serif;
-  --body:"Segoe UI",system-ui,-apple-system,sans-serif;
-  --data:"Consolas","Cascadia Mono",ui-monospace,monospace;
-}
-*{box-sizing:border-box}
-[hidden]{display:none!important}
-/* The height of body is deliberately not set. With height:100% its box ended at
-   the first screen, and a sticky element only holds inside its parent's box — so
-   the header and the filters scrolled away as soon as you went past one screen.
-   The background covers the whole canvas anyway: it rises from body to the page. */
-body{margin:0;background:var(--ground);color:var(--paper);font-family:var(--body);
-  font-size:14px;-webkit-font-smoothing:antialiased}
-button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
-:focus-visible{outline:2px solid var(--safelight);outline-offset:2px}
 
 /* ---------- header ---------- */
 /* The header and the filter chips stick as one block: dropping a filter meant
    scrolling the page back up on every click. The height of the block is measured
    by the script — where the right column starts depends on it. */
 .topbar{position:sticky;top:0;z-index:30}
-.top{display:flex;align-items:center;gap:18px;padding:14px 20px;
-  border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap}
 /* What the scanner is doing, between the count of photos and the search. A pill
    rather than a banner: a pass runs for hours, and the page is for looking at
    photographs meanwhile, not at the pass. */
@@ -57,34 +42,17 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .job .bar i{display:block;height:100%;background:var(--safelight)}
 .job button{color:var(--muted);font-size:11px;padding:0 2px;flex:none}
 .job button:hover{color:var(--safelight)}
-.brand{font-family:var(--display);font-size:19px;letter-spacing:.14em;
-  font-weight:600;display:flex;align-items:center}
-.brand span{color:var(--safelight)}
-/* The mark is the same icon as the window and the tab carry, only without its
-   tile: the tile fill matches the header colour, and all that would be left of it
-   is a frame round the mark. The spacing is set on the mark itself rather than
-   with gap: in a flex row "photo" and <span> are two separate items, and gap
-   would push the halves of the name apart as well. */
-.brand .mark{margin-right:11px;flex:none}
 .tally{font-family:var(--data);font-size:13px;color:var(--muted);white-space:nowrap}
 .load-error{margin:0;color:var(--safelight);font-size:13px;line-height:1.5}
 .load-error:not(:empty){margin-bottom:8px}
 .stats-load-status{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;
   padding:8px 20px;border-bottom:1px solid var(--line);background:var(--panel)}
 .stats-load-status .load-error{margin:0}
-.ver{font-family:var(--data);font-size:10px;color:var(--emulsion);align-self:flex-start;
-  margin-left:-12px}
 #src{text-decoration:none}
 .tally b{color:var(--paper);font-weight:600}
 .grow{flex:1}
 .search{background:var(--ground);border:1px solid var(--line);border-radius:3px;
   padding:6px 10px;color:var(--paper);width:200px;font-size:13px}
-.tool{padding:6px 11px;border:1px solid var(--line);border-radius:3px;font-size:12px;
-  color:var(--muted);letter-spacing:.04em}
-.tool:hover{border-color:var(--emulsion);color:var(--paper)}
-.pages{display:flex;gap:6px}
-.pages a{text-decoration:none}
-.pages a[aria-current="page"]{color:var(--safelight);border-color:var(--safelight)}
 
 /* ---------- directory archive ---------- */
 .directories{padding:20px;max-width:1600px;margin:auto}
@@ -122,7 +90,7 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
 .timeline-tools{position:sticky;top:var(--topbar,57px);z-index:20;background:var(--ground);
   padding:16px 0;border-bottom:1px solid var(--line)}
 .timeline-controls,.timeline-view-controls,.timeline-filters{display:flex;align-items:center;
-  gap:8px 12px;flex-wrap:wrap;min-width:0;max-width:100%}
+  gap:8px;flex-wrap:wrap;min-width:0;max-width:100%}
 .timeline-filters{justify-content:flex-end;margin-left:auto}
 .timeline-tools h1{font:600 19px var(--display);margin:0}
 .timeline-tools label{font-size:12px;color:var(--muted)}
@@ -131,7 +99,7 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
 .timeline-help{font-size:12px;color:var(--muted);line-height:1.6;margin-top:10px}
 .timeline-help p{margin:0}
 .timeline-help p+p{margin-top:4px}
-.timeline-option{display:flex;align-items:center;gap:6px;min-width:0}
+.timeline-option{display:flex;align-items:center;gap:5px;min-width:0}
 .timeline-option input{accent-color:var(--safelight)}
 .timeline-tags{position:relative;max-width:100%}
 .timeline-tags summary{cursor:pointer;padding:6px 9px;border:1px solid var(--line);border-radius:3px;
@@ -201,33 +169,24 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
 .timeline-bulk .dialog-status{min-height:18px;color:var(--muted)}
 .timeline-photos{display:grid;grid-template-columns:repeat(var(--timeline-cols),minmax(0,1fr));
   gap:6px;align-content:start}
-.timeline-photo{position:relative;width:100%;aspect-ratio:1;padding:0;overflow:hidden;
-  border:1px solid var(--line);border-radius:3px;background:var(--panel) center/cover no-repeat}
-.timeline-photo:hover{border-color:var(--safelight)}
-.raw-badge{display:inline-block;flex:none;border-radius:2px;padding:2px 4px;
-  background:#16151AE6;color:var(--safelight);font:600 10px var(--data);line-height:1.2;
-  white-space:nowrap;vertical-align:middle}
-.raw-badge[hidden]{display:none}
-.timeline-photo > .raw-badge{position:absolute;left:3px;top:3px;pointer-events:none}
-.timeline-photo .noimg{font:11px var(--data);color:var(--muted)}
-.timeline-photo.in .noimg{display:none}
-.thumb-image{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none}
-.timeline-badge{position:absolute;left:3px;bottom:3px;border-radius:2px;padding:2px 4px;
-  background:#16151AD9;color:var(--safelight);font:600 10px var(--body);white-space:nowrap}
 .timeline-annotations{position:absolute;right:3px;bottom:3px;display:flex;gap:3px;pointer-events:none}
 .timeline-annotation{display:inline-flex;align-items:center;justify-content:center;border-radius:2px;padding:2px;
   background:#16151AD9;color:var(--safelight)}
 .timeline-annotation svg{display:block;width:12px;height:12px}
+.timeline-sharpness{position:absolute;top:3px;right:3px;z-index:1;display:none;pointer-events:none;
+  padding:2px 4px;border-radius:2px;background:#16151AE6;color:var(--paper);
+  font:600 10px/1.2 var(--data);text-align:right}
+.photo-timeline:has(#timelineShowSharpness:checked) .timeline-sharpness,
+.selection-photos.show-sharpness .timeline-sharpness{display:grid}
+.timeline-sharpness [data-sharpness-band="very soft"]{color:#ff8585}
+.timeline-sharpness [data-sharpness-band="soft"]{color:#ffb373}
+.timeline-sharpness [data-sharpness-band="medium"]{color:#f5d76b}
+.timeline-sharpness [data-sharpness-band="sharp"]{color:#c1df77}
+.timeline-sharpness [data-sharpness-band="very sharp"]{color:#82dd9c}
 .timeline-photo.loading{opacity:.6}
 .timeline-photos.expanded{display:block;position:relative}
 .timeline-photos.expanded .timeline-photo{position:absolute}
 .timeline-photo.pending{cursor:default;opacity:.5}
-.photo-hover-preview{position:fixed;z-index:40;display:flex;flex-direction:column;box-sizing:border-box;
-  width:min(424px,calc(100% - 16px));
-  max-height:calc(100% - 16px);overflow:hidden;pointer-events:none;padding:8px;background:var(--panel);
-  color:var(--paper);border:1px solid var(--line);border-radius:4px;box-shadow:0 6px 24px #0009}
-.photo-hover-preview img{display:block;height:auto;min-height:0;object-fit:contain;margin:0 auto 8px;border-radius:2px}
-.photo-hover-info{flex:none;font:12px/1.4 var(--body);white-space:pre-wrap;overflow-wrap:anywhere}
 .timeline-actions{position:sticky;top:calc(var(--topbar,57px) + var(--timeline-tools,66px) + 10px);
   align-self:start;display:flex;flex-direction:column;gap:8px;min-width:0}
 .timeline-actions .tool{padding:8px 5px;letter-spacing:0;white-space:normal;line-height:1.4}
@@ -277,10 +236,6 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
 .wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,42%);gap:0;
   align-items:start}
 .left{padding:20px;display:flex;flex-direction:column;gap:20px;min-width:0}
-.right{border-left:1px solid var(--line);padding:20px;position:sticky;
-  top:var(--topbar,57px);height:calc(100vh - var(--topbar,57px));
-  overflow-y:auto;min-width:0}
-
 /* ---------- group of cards ---------- */
 .group{display:flex;flex-direction:column;gap:14px}
 .group-head{display:flex;align-items:center;gap:12px;width:100%;padding:2px 0;text-align:left}
@@ -402,6 +357,12 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
 .subhead i{flex:1;height:1px;background:var(--line)}
 .subnote{font-family:var(--data);font-size:10.5px;color:var(--emulsion);
   line-height:1.5;margin-top:9px}
+.sharpness-ranges{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:10px}
+.sharpness-ranges fieldset{margin:0;min-width:0;padding:8px 12px 12px;border:1px solid var(--line);border-radius:3px}
+.sharpness-ranges legend{padding:0 5px;color:var(--paper);font:600 13px var(--body)}
+.sharpness-ranges label{gap:4px 8px;padding:4px 0;color:var(--muted);font-size:12px}
+.sharpness-ranges .tool{margin-top:7px}
+.sharpness-ranges .tool[aria-pressed="true"]{border-color:var(--safelight);color:var(--safelight)}
 .hint{color:var(--muted);font-size:12.5px;line-height:1.7}
 .hint code{font-family:var(--data);font-size:11.5px;background:var(--frame);
   padding:1px 5px;border-radius:2px}
@@ -493,139 +454,6 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
 .tagsug button.sel,.tagsug button:hover{background:var(--frame)}
 .tagsug .n{font-family:var(--data);font-size:11px;color:var(--muted)}
 .tagsug .hint{padding:4px 7px;font-size:11px;color:var(--muted);line-height:1.4}
-
-/* ---------- preview strip ---------- */
-.sheet-head{display:flex;align-items:baseline;gap:12px;margin-bottom:12px}
-/* A selection held back while a pass runs (holdSelection) keeps only its head
-   and the note in place of the rest. */
-#held{display:none}
-.right.held > :not(.sheet-head){display:none}
-.right.held > #held{display:block}
-.seltools{display:flex;align-items:center;gap:6px;margin:0 0 12px}
-.seltools .sortlab{font-family:var(--data);font-size:11px;color:var(--muted)}
-/* The export is a link, so that the browser saves the file rather than the page
-   having to. It is boxed like the buttons beside it, and the underline a link
-   carries by default would read as a second border inside the first. */
-#pathsCsv{text-decoration:none;white-space:nowrap}
-#pathsCsv:hover{border-color:var(--safelight);color:var(--safelight)}
-.seltools select{background:var(--ground);border:1px solid var(--line);border-radius:3px;
-  color:var(--paper);font-size:12px;padding:3px 6px}
-.frow{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:baseline;
-  padding:5px 6px;border-bottom:1px solid #232128;text-align:left;width:100%}
-.frow:hover{background:#26242D}
-.frow .fpath{font-family:var(--data);font-size:11.5px;color:var(--paper);
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl}
-.frow .fspan{font-family:var(--data);font-size:10.5px;color:var(--emulsion);white-space:nowrap}
-.frow .fnum{font-family:var(--data);font-size:12px;color:var(--muted);white-space:nowrap}
-.strip-head{display:flex;align-items:center;gap:10px;margin:0 0 7px}
-.strip-head .lbl{font-family:var(--display);font-size:11px;letter-spacing:.16em;
-  text-transform:uppercase;color:var(--muted)}
-.strip{display:grid;grid-template-columns:repeat(5,1fr);gap:5px;margin-bottom:18px}
-/* The cell is wrapped rather than holding the rating itself: a button inside a
-   button is invalid markup, and every click on a star would open the photo. */
-.cellwrap{position:relative}
-/* Scoped to the wrapper on purpose. "cell" is a word two different things want,
-   and an unscoped rule turned the place count in the Where panel into a
-   full-width square of empty thumbnail. */
-.cellwrap .cell{position:relative;display:block;width:100%;aspect-ratio:1;
-  background:var(--frame) no-repeat center/cover;
-  border-radius:2px;overflow:hidden;padding:0;border:1px solid transparent}
-.cellwrap .cell.in{background-color:#0E0D11}
-.cellwrap .cell:hover{border-color:var(--safelight)}
-.cellwrap .cell .noimg{position:absolute;inset:0;display:flex;align-items:center;
-  justify-content:center;font-family:var(--data);font-size:10px;color:var(--muted)}
-.cellwrap .cell.in .noimg{display:none}
-.cellwrap .cell .cap{position:absolute;left:0;right:0;bottom:0;padding:2px 4px;
-  font-family:var(--data);
-  font-size:9px;background:linear-gradient(transparent,rgba(10,9,13,.92));color:var(--paper);
-  text-align:left;opacity:0;transition:opacity .15s;white-space:nowrap;overflow:hidden}
-.cellwrap .cell:hover .cap{opacity:1}
-.cellwrap .cell > .raw-badge{position:absolute;left:4px;bottom:4px;pointer-events:none}
-.cellwrap .cell.has-raw .cap{bottom:24px}
-/* The comment is only a mark over the picture: the text can use the preview or card, and a
-   caption over a 120-pixel thumbnail would cover the thing being captioned. It
-   stays visible without hovering, like a rating that has been set. */
-.cellwrap .cell .note{position:absolute;right:4px;bottom:3px;z-index:1;pointer-events:none}
-/* Rating a batch is quicker over the pictures than down the list, so the strip
-   carries the control too. A cell is about 120 px wide, which the full control
-   does not fit into, so here it loses its dividers and its "from EXIF" note.
-   Until the cell is hovered only the rating actually set is shown — the whole
-   row of empty stars over every thumbnail buried the photographs. */
-.cellwrap .rate{position:absolute;left:0;right:0;top:0;justify-content:center;
-  padding:3px 0 5px;background:linear-gradient(rgba(10,9,13,.92),transparent);
-  opacity:0;transition:opacity .15s}
-.cellwrap:hover .rate,.cellwrap .rate:focus-within,.cellwrap .rate.set{opacity:1}
-.cellwrap .rate .lab,.cellwrap .rate .sep{display:none}
-/* The glyphs sit on top of the photograph, and a photograph can be any colour —
-   the shadow is what keeps a red cross legible over a white frame. */
-.cellwrap .rate button{font-size:11px;padding:0 1px;transition:opacity .15s;
-  text-shadow:0 1px 2px rgba(10,9,13,.9)}
-.cellwrap .rate .star{font-size:12px}
-.cellwrap .rate .bad{font-size:12px;padding-right:3px}
-.cellwrap .rate .great{font-size:9px;padding-left:3px}
-.cellwrap .rate.set button:not(.on){opacity:0}
-.cellwrap:hover .rate button,.cellwrap .rate:focus-within button{opacity:1}
-
-/* ---------- text list ---------- */
-.lhead,.lrow{display:grid;
-  grid-template-columns:112px minmax(70px,1.1fr) minmax(0,.9fr) 1fr 1fr 46px;
-  gap:10px;align-items:baseline;padding:4px 6px;text-align:left;width:100%}
-.lhead{font-family:var(--display);font-size:10px;letter-spacing:.12em;text-transform:uppercase;
-  color:var(--muted);border-bottom:1px solid var(--line);padding-bottom:7px;
-  position:sticky;top:0;background:var(--ground);z-index:2}
-.lrow{font-size:12.5px;border-bottom:1px solid #232128}
-.lrow:hover{background:#26242D}
-.lrow span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.lrow .c-time{font-family:var(--data);font-size:11.5px;color:var(--muted)}
-.lrow .c-fl{font-family:var(--data);font-size:11.5px;color:var(--muted);text-align:right}
-.lrow .c-cam,.lrow .c-lens{color:var(--muted)}
-.lrow:hover .c-cam,.lrow:hover .c-lens{color:var(--paper)}
-/* Tags in the list are read-only, and in the same yellow the rating uses: both
-   are things you put there yourself, and that is worth seeing at a glance while
-   working down a list the rest of which came out of the files. */
-.lrow .c-tags{font-size:11.5px;color:var(--safelight)}
-/* The same yellow for the same reason. The icon follows the name, and the name
-   is a box of its own inside the cell so that it is the name the ellipsis
-   clips: with both in one run of text, a long name would push the icon out of
-   sight exactly where the row has the least room. */
-.lrow .c-name{display:flex;align-items:baseline;min-width:0}
-.lrow .c-name .nm{flex:0 1 auto;min-width:0}
-.lrow .c-name .note{flex:none}
-.lrow .c-name .raw-badge,.meta h3 .raw-badge{margin-left:6px}
-.note{display:inline-block;width:11px;height:11px;color:var(--safelight);
-  vertical-align:-1px;margin-left:5px;filter:drop-shadow(0 1px 1px rgba(10,9,13,.9))}
-.note svg{display:block;width:100%;height:100%}
-.note[hidden]{display:none}
-.cellwrap .cell .note{margin:0;width:13px;height:13px}
-.lrow.open{background:#2C2A34}
-/* Files sharing a name but differing in size are different groups. Without the
-   rule they sit flush together and look like a duplicate found in error. */
-.lrow.gsep{border-top:1px solid var(--line)}
-.lexp{display:flex;gap:12px;padding:10px 6px 14px;border-bottom:1px solid var(--line);
-  align-items:flex-start}
-.lexp .pic{width:112px;height:112px;flex:none;border-radius:2px;padding:0;
-  background:var(--frame) no-repeat center/cover;border:1px solid transparent;
-  position:relative;overflow:hidden}
-.lexp .pic:hover{border-color:var(--safelight)}
-.lexp .pic .noimg{position:absolute;inset:0;display:flex;align-items:center;
-  justify-content:center;font-family:var(--data);font-size:10px;color:var(--muted)}
-.lexp .pic.in .noimg{display:none}
-.lexp .info{min-width:0;flex:1;display:flex;flex-direction:column;gap:7px}
-.lexp .facts{display:flex;flex-direction:column;gap:3px;font-size:12.5px;line-height:1.35}
-.lexp .facts div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--paper)}
-.lexp .facts div:first-child{font-family:var(--data);color:var(--muted)}
-.lexp .path{font-family:var(--data);font-size:10.5px;color:var(--muted);
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.duplicate-group,.duplicate-paths{display:flex;flex-direction:column;gap:4px;min-width:0}
-.duplicate-group > .act2{align-self:flex-start}
-.duplicate-group [role="status"]{font-size:11px;color:var(--muted)}
-.duplicate-group [role="status"]:empty,.duplicate-paths:empty{display:none}
-.duplicate-paths .act2{text-align:left;overflow-wrap:anywhere;font-family:var(--data)}
-.acts2{display:flex;flex-wrap:wrap;gap:6px}
-.act2{border:1px solid var(--line);border-radius:2px;padding:4px 8px;font-size:11.5px;
-  color:var(--muted)}
-.act2:hover{border-color:var(--safelight);color:var(--safelight)}
-.empty{color:var(--muted);font-size:13px;line-height:1.6;padding:30px 0}
 
 /* ---------- photo card ---------- */
 .veil{position:fixed;inset:0;background:rgba(8,7,11,.88);display:none;z-index:60;
@@ -738,15 +566,8 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
   .cols.hours{gap:1px}
   .cols.hours .tick{font-size:8px}
 }
-@media (max-width:760px){
-  .lhead,.lrow{grid-template-columns:100px 1fr 46px}
-  .lhead .c-cam,.lhead .c-lens,.lhead .c-tags,
-  .lrow .c-cam,.lrow .c-lens,.lrow .c-tags{display:none}
-  .strip{grid-template-columns:repeat(4,1fr)}
-}
 @media (max-width:1000px){
   .wrap{grid-template-columns:1fr}
-  .right{border-left:0;border-top:1px solid var(--line);position:static;height:auto}
   .detail{grid-template-columns:1fr}
   .meta{border-left:0;border-top:1px solid var(--line)}
 }
@@ -758,19 +579,21 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
 
 <div class="topbar">
 <header class="top">
-  <div class="brand"><img class="mark" src="mark.svg" alt="" width="30" height="30">photo<span>stats</span></div>
+  <div class="brand"><img class="mark" src="mark.svg" alt="" width="30" height="30">Photo<span>Archive</span><span class="brand-max">Max</span></div>
   <div class="ver" id="ver"></div>
   <nav class="pages" aria-label="Pages">
     <a class="tool" id="pageStats" href="#statistics" aria-current="page">Statistics</a>
+    <a class="tool" id="pageIndepth" href="#indepth">In-depth</a>
     <a class="tool" id="pageDirectories" href="#directories">Folders</a>
     <a class="tool" id="pageTimeline" href="#timeline">Timeline</a>
+    <a class="tool" id="pageTasks" href="#tasks">Tasks</a>
   </nav>
   <div class="tally" id="tally">loading…</div>
   <div class="job" id="job" hidden></div>
   <div class="grow"></div>
   <input class="search" id="q" type="search" placeholder="search path and name">
   <a class="tool" id="csv" href="#">export CSV</a>
-  <a class="tool" id="src" href="https://github.com/YOUR-NAME/photostats"
+  <a class="tool" id="src" href="https://github.com/ShtormZZ/photostats"
      target="_blank" rel="noopener">source</a>
 </header>
 
@@ -792,6 +615,7 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
           <option value="portfolio">Portfolio</option>
         </select></span>
         <button class="tool" type="button" id="timelineHelpToggle" aria-expanded="false" aria-controls="timelineHelp">Help</button>
+        <label class="timeline-option"><input id="timelineShowSharpness" type="checkbox" autocomplete="off">Show sharpness</label>
         <label class="timeline-option portfolio-option"><input id="portfolioShowBorders" type="checkbox" autocomplete="off">Show day borders</label>
         <label class="timeline-option portfolio-option"><input id="portfolioShowDates" type="checkbox" autocomplete="off">Show dates</label>
         <label class="timeline-option portfolio-option"><input id="portfolioShowBigPics" type="checkbox" autocomplete="off">Show big pics</label>
@@ -848,6 +672,7 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
     <div class="timeline-help" id="timelineHelp" hidden>
       <p>Timeline and Portfolio share filters independent of Statistics. Photos can match any selected tag. With all tags allowed, the archive includes photos without tags.
         Use <strong>Filter</strong> to choose one value, such as a year or camera model. Focal lengths use 35mm equivalents.</p>
+      <p><strong>Show sharpness</strong> shows the centre score above the edge score. Colours range from red for very soft to green for very sharp.</p>
       <p class="timeline-help-timeline">Within each day, 5+ photos come first and bad photos come last. Each group follows capture order.
         <strong>15 per day</strong> limits each day after filtering. <strong>Show all</strong> expands that day's matching photos.
         <strong>Analyse day</strong> opens the whole day in Statistics.</p>
@@ -913,7 +738,7 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
 <div class="empty" id="archiveEmpty" hidden style="padding:40px 24px">No photos to show.
   To add photos, run this in the program folder:<br><code>python scan.py "D:\Photos"</code></div>
 <div class="wrap">
-  <main class="left">
+  <main class="left" id="statisticsPanel">
   <div class="group" id="g-time">
     <button class="group-head" aria-expanded="true">
       <span class="num">01</span>
@@ -1125,14 +950,21 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
       <div class="rows" id="clipping"></div>
     </section>
     <section class="card" id="sharpCard" hidden>
-      <div class="card-head">
-        <div class="card-title">Sharpness in the centre</div>
-        <div class="grow"></div>
-        <div class="card-note" id="sharpNote"></div>
+      <div class="card-head"><div class="card-title">Sharpness</div></div>
+      <div class="sharpness-ranges">
+        <fieldset id="sharpCenter" class="sharpness-filter" data-key="sharp_center">
+          <legend>Centre sharpness</legend>
+          <label>From <output></output><input type="range" aria-label="Minimum centre sharpness"></label>
+          <label>To <output></output><input type="range" aria-label="Maximum centre sharpness"></label>
+          <button type="button" class="tool" aria-pressed="false" hidden>Not measured</button>
+        </fieldset>
+        <fieldset id="sharpEdge" class="sharpness-filter" data-key="sharp_edge">
+          <legend>Edge sharpness</legend>
+          <label>From <output></output><input type="range" aria-label="Minimum edge sharpness"></label>
+          <label>To <output></output><input type="range" aria-label="Maximum edge sharpness"></label>
+          <button type="button" class="tool" aria-pressed="false" hidden>Not measured</button>
+        </fieldset>
       </div>
-      <div class="rows" id="sharpCenter"></div>
-      <div class="subhead">Sharpness at the edges<i></i></div>
-      <div class="rows" id="sharpEdge"></div>
       <div class="subnote">Judged at screen size, by the sharpest part of each
         region, so a background thrown out of focus does not make a portrait
         soft. The centre is the same square as for colour; the edges are the
@@ -1171,62 +1003,20 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
   </div>
 </main>
 
-  <aside class="right">
-    <div class="sheet-head">
-      <div class="card-title">Selection</div>
-      <div class="grow"></div>
-      <div class="card-note" id="sheetNote"></div>
-    </div>
-    <div id="held"></div>
-    <div class="seltools">
-      <button class="toggle on" id="viewFiles">files</button>
-      <button class="toggle" id="viewFolders">folders</button>
-      <div class="grow"></div>
-      <label class="sortlab" for="sortBy">sort</label>
-      <select id="sortBy">
-        <option value="taken">taken</option>
-        <option value="name">file name</option>
-        <option value="size">file size</option>
-        <option value="camera">camera</option>
-        <option value="folder">folder</option>
-        <option value="rating">rating</option>
-        <option value="sharpness">sharpness</option>
-        <option value="sharp_center">sharpness, centre</option>
-        <option value="sharp_edge">sharpness, edges</option>
-      </select>
-      <button class="toggle" id="sortDir" title="Reverse order">↑</button>
-    </div>
-    <div class="seltools">
-      <!-- A list to hand to something else. Nothing here touches a file: the
-           paths go out as CSV and what happens next is the next program's. -->
-      <a class="toggle" id="pathsCsv" href="#" download
-         title="The full path of every photo in this selection, one per line">export paths as CSV</a>
-      <div class="card-note">one path per line — for the program that copies or
-        deletes them. This one never does.</div>
-    </div>
 
-    <div class="strip-head">
-      <span class="lbl">Random photos</span>
-      <div class="grow"></div>
-      <button class="toggle" id="reshuffle">others</button>
-    </div>
-    <p class="load-error" id="stripError" role="status"></p>
-    <div class="strip" id="strip"></div>
-
-    <p class="load-error" id="listError" role="status"></p>
-    <div class="lhead">
-      <span>Taken</span><span>File</span><span class="c-tags">Tags</span>
-      <span class="c-cam">Camera</span>
-      <span class="c-lens">Lens</span><span id="flHead" style="text-align:right">mm</span>
-    </div>
-    <div id="list"></div>
-    <div id="sheetFoot"></div>
-  </aside>
+{% include "tasks.html" %}
+{% include "indepth.html" %}
+{% include "selection.html" %}
 </div>
 
 <div class="veil" id="veil"><div class="detail" id="detail"></div></div>
 <div class="toast" id="toast" role="status"></div>
 
+<script src="/photo-preview.js"></script>
+<script src="/sharpness-range.js"></script>
+<script src="/selection.js"></script>
+<script src="/tasks.js"></script>
+<script src="/indepth.js"></script>
 <script>
 const NONE = "__none__";
 const MONTHS = ["January","February","March","April","May","June","July","August",
@@ -1250,7 +1040,8 @@ function remember(param, items){
 }
 
 const state = {filters:{}, eq:false, sort:"taken", dir:"asc", view:"files",
-               page:["#directories", "#timeline"].includes(location.hash) ? location.hash.slice(1) : "statistics",
+               folderSort:"count", folderDir:"desc",
+               page:pageFromLocation(),
                limit:300, expanded:{}, mixedMax:0.20,
                // Can this browser open files on the machine running the server?
                // Told by the server; until it says, assume not — a button that
@@ -1291,8 +1082,12 @@ function mergePhoto(data, version = photoVersion){
 function applyPhotoChanges(photo, changes){
   const {mark, rating, tags, comment} = photo;
   const thumbnailChanged = Object.hasOwn(changes, "thumb_version") && photo.thumb_version !== changes.thumb_version;
+  const sharpnessBandChanged = ["sharp_center_l", "sharp_edge_l"]
+    .some(field => Object.hasOwn(changes, field) && changes[field] !== photo[field]);
+  const sharpnessChanged = sharpnessBandChanged || ["sharp_center", "sharp_edge"]
+    .some(field => Object.hasOwn(changes, field) && changes[field] !== photo[field]);
   const inPortfolio = photoTimeline.portfolioStream?.photos.has(photo.id);
-  const geometryChanged = inPortfolio && (thumbnailChanged || ["width", "height", "sharp_center_l", "sharp_edge_l"]
+  const geometryChanged = inPortfolio && (thumbnailChanged || sharpnessBandChanged || ["width", "height"]
     .some(field => Object.hasOwn(changes, field) && changes[field] !== photo[field]));
   const beforeSize = geometryChanged && portfolioTileSize(photo);
   const day = geometryChanged && photoDay(photo);
@@ -1308,9 +1103,11 @@ function applyPhotoChanges(photo, changes){
   if (commentChanged || (Object.hasOwn(changes, "comment") && photoSaves.get(photo)?.has("comment")))
     refreshComment(photo, comment);
   if (ratingChanged || tagsChanged || commentChanged){
-    refreshTimelineAnnotations(photo);
-    if (state.page === "statistics" && photoHover?.photo === photo) refreshPhotoHover();
+    photoNodes(".timeline-photo", photo.id).forEach(button => updatePhotoTileInfo(button, photo));
+    if (state.page === "statistics" && photoHover.current?.photo === photo) photoHover.refresh();
   }
+  if (sharpnessChanged)
+    photoNodes(".timeline-photo", photo.id).forEach(button => updatePhotoTileSharpness(button, photo));
   if (ratingChanged || tagsChanged || fillerChanged) invalidatePortfolioFillers(photo.id);
   if (thumbnailChanged){
     photoTimeline.sourceRatios.delete(photo.id);
@@ -1543,6 +1340,8 @@ function chipText(param, val){
     }
     return v;
   };
+  if ((param === "sharp_center" || param === "sharp_edge") && list.length > 1)
+    return name + ": " + one(list[0]) + "–" + one(list.at(-1));
   // up to three values are listed, beyond that a count: otherwise one chip takes
   // the whole line, and there can be several of them
   return name + ": " + (list.length <= 3 ? list.map(one).join(", ")
@@ -1635,11 +1434,13 @@ function renderFilm(items){
    outbound request, and from those tile requests someone else's server can see
    which areas you are looking at. */
 const LEAFLET = "https://unpkg.com/leaflet@1.9.4/dist/leaflet";
+const GEO_INPUT_DELAY = 200;
 /* The map lives between redraws. It used to be created afresh on every update
    and fitted to all the clusters again — the chosen point was lost along with the
    zoom and the position. */
 let mapObj = null, mapLayer = null, mapHolder = null, mapFitted = false;
 let mapPicked = null;      // which point the map has already been brought to
+let geoLevelTimer, geoLevelPending = false;
 state.geoLevel = 4;
 state.tlSpan = "active";        // the strip covers the period of use, not the whole archive
 state.mapOn = false;
@@ -1663,7 +1464,6 @@ async function enableMap(){
 
 function renderGeo(d){
   const body = $("geoBody"), note = $("geoNote");
-  body.innerHTML = "";
   if (!d.withGeo){
     note.textContent = "";
     body.innerHTML = '<div class="hint">No photo has coordinates. They are ' +
@@ -1673,18 +1473,31 @@ function renderGeo(d){
   }
   note.textContent = nf(d.withGeo) + " of " + nf(d.allPhotos) + " have coordinates";
 
-  const scale = document.createElement("div");
-  scale.className = "geo-scale";
-  scale.innerHTML = '<span>coarse</span><input type="range" min="0" max="' +
-    (d.levels - 1) + '" value="' + d.level + '"><span>fine</span>' +
-    '<span class="geo-count"></span>';
+  // Keep the range input mounted while results change so it retains focus and dragging.
+  let scale = body.querySelector(":scope > .geo-scale");
+  if (!scale){
+    scale = document.createElement("div");
+    scale.className = "geo-scale";
+    scale.innerHTML = '<span>coarse</span><input type="range" min="0" aria-label="Map detail">' +
+      '<span>fine</span><span class="geo-count"></span>';
+    scale.querySelector("input").oninput = e => {
+      const level = Number(e.target.value);
+      if (level === state.geoLevel) return;
+      state.geoLevel = level;
+      geoLevelPending = true;
+      ctl.geo?.abort();
+      clearTimeout(geoLevelTimer);
+      geoLevelTimer = setTimeout(loadGeo, GEO_INPUT_DELAY);
+    };
+    body.replaceChildren(scale);
+  } else {
+    while (scale.nextSibling) scale.nextSibling.remove();
+  }
+  const slider = scale.querySelector("input");
+  slider.max = d.levels - 1;
+  slider.value = d.level;
   scale.querySelector(".geo-count").textContent = nf(d.clusters.length) +
     plural(d.clusters.length, " place", " places");
-  scale.querySelector("input").oninput = e => {
-    state.geoLevel = +e.target.value;
-    loadGeo();
-  };
-  body.appendChild(scale);
 
   if (state.mapOn){
     const bar = document.createElement("div");
@@ -1809,15 +1622,15 @@ function drawMap(body, d){
   body.appendChild(mapHolder);          // the same element, not a new one
   mapLayer.clearLayers();
 
-  const sel = state.filters.geo;
+  const selectedKey = picked("geo")[0] ?? null;
   const max = Math.max(1, ...d.clusters.map(c => c.n));
   const bounds = [];
-  let picked = null;
+  let selectedCluster = null;
 
   d.clusters.forEach(c => {
     const key = c.box.join(",");
-    const on = key === sel;
-    if (on) picked = c;
+    const on = key === selectedKey;
+    if (on) selectedCluster = c;
     const size = 16 + Math.round(26 * Math.sqrt(c.n / max));
     const icon = L.divIcon({
       className: "",
@@ -1830,19 +1643,20 @@ function drawMap(body, d){
       .addTo(mapLayer)
       .bindTooltip(nf(c.n) + plural(c.n, " photo", " photos") +
                    "<br>" + c.first.slice(0, 10) + " — " + c.last.slice(0, 10))
-      .on("click", () => toggleFilter("geo", c.box.join(",")));
+      .on("click", () => toggleFilter("geo", key));
     bounds.push([c.lat, c.lon]);
   });
 
-  if (picked && sel !== mapPicked){
+  if (selectedCluster && selectedKey !== mapPicked){
     // the map is moved only when the selection changes: otherwise any other
     // action would return it to the point and undo panning done by hand
-    const b = picked.box;
+    const b = selectedCluster.box;
     mapObj.fitBounds([[b[0], b[1]], [b[2], b[3]]], {padding: [40, 40], maxZoom: 15});
+    mapPicked = selectedKey;
   } else if (!mapFitted && bounds.length){
     mapObj.fitBounds(bounds, {padding: [30, 30], maxZoom: 12});
   }
-  mapPicked = sel || null;
+  if (selectedKey === null) mapPicked = null;
   mapFitted = true;
 
   // the container's size is only known once the page has been laid out
@@ -1851,6 +1665,8 @@ function drawMap(body, d){
 }
 
 function loadGeo(){
+  clearTimeout(geoLevelTimer);
+  geoLevelPending = false;
   return loadPanel("geo", "/api/geo?" + params({level: state.geoLevel}),
     "geoBody", "Could not load places.", renderGeo);
 }
@@ -2042,10 +1858,6 @@ function renderRows(id, items, param, cap){
    to whatever EXIF said. */
 const RATE_ORDER = ["great", "5", "4", "3", "2", "1", "bad"];   // best first, unrated last
 
-function effRating(it){
-  return it.mark || (it.rating ? String(it.rating) : null);
-}
-
 /* The glyph for one value, for a panel row. Stars keep their empty places so
    rows line up under one another instead of ragging left. */
 function ratingGlyph(k){
@@ -2130,7 +1942,14 @@ function refreshPhotoCounts(query = params().toString()){
 
 function updatePhotoCounts(it, snapshot, patch){
   photoSelectionVersion++;
-  if (state.page !== "statistics") { state.statsLoaded = false; return; }
+  if (state.page !== "statistics"){
+    state.statsLoaded = false;
+    if (state.page === "tasks"){
+      const filters = tasksPage.params();
+      if (filters.has("rating") || filters.has("tag") || state.sort === "rating") tasksPage.refreshSelection();
+    }
+    return;
+  }
   if (ctl.stats) return;             // the full load will detect the intervening write
   const query = params().toString();
   const inSelection = listPhotoQuery === query && listItems.includes(it) ||
@@ -2209,6 +2028,7 @@ function setMark(it, value){
       const after = effRating(it);
       if (after !== before){
         updatePhotoCounts(it, snapshot, () => bumpRating(before, after));
+        if (state.page === "indepth") indepthPage.ratingChanged();
         refreshTimelinePhoto(it);
       }
     })
@@ -2231,7 +2051,6 @@ const TAG_OK = /^[\p{L}\p{N}]+$/u;
 const TAG_RULE = "A tag is letters and digits only, no more than " + TAG_LEN +
                  " characters";
 
-function tagsOf(it){ return it.tags ? String(it.tags).split(",") : []; }
 
 /* Near enough to the folding the server does to judge what was typed. NFC
    because "й" comes in two shapes that look identical and are not the same
@@ -2574,102 +2393,7 @@ let thumbCanceledDuringScroll = false;
 let thumbScrollPosition = 0, thumbScrollDirection = 1, timelineThumbWindow = null;
 let thumbPumpQueued = false;
 let detailPreview = null, pendingDetailThumb = null, activeDetailThumb = null;
-let photoHover = null;
-
-function thumbnailURL(photo, size){
-  const url = "/api/thumb/" + photo.id + "?s=" + size;
-  return photo.thumb_version ? url + "&v=" + encodeURIComponent(photo.thumb_version) : url;
-}
-
-function photoHoverText(it, showComment = true){
-  const present = value => value !== null && value !== undefined && value !== "";
-  const value = (raw, prefix = "", suffix = "") => present(raw) ? prefix + raw + suffix : "—";
-  const lines = [it.filename || "", "Taken: " + photoTakenText(it), "Camera model: " + value(it.camera)];
-  if (it.has_raw) lines.push("RAW file available");
-  if (present(it.lens)) lines.push("Lens: " + it.lens);
-  lines.push("Focal length: " + value(it.focal, "", " mm") + " · Aperture: " + value(it.fnumber, "f/") +
-    " · ISO: " + value(it.iso) + " · Shutter speed: " + value(it.shutter));
-  const tags = tagsOf(it);
-  if (tags.length) lines.push("Tags: " + tags.join(", "));
-  if (showComment && it.comment) lines.push("Comment: " + it.comment);
-  return lines.join("\n");
-}
-
-function placePhotoHover(anchor){
-  const preview = $("photoHoverPreview"), tile = anchor.getBoundingClientRect();
-  const {width, height} = preview.getBoundingClientRect();
-  const margin = 8, gap = 10;
-  const right = document.documentElement.clientWidth - margin - width;
-  const bottom = document.documentElement.clientHeight - margin - height;
-  let left = tile.right + gap, top = tile.top;
-  if (left > right){
-    left = tile.left - gap - width;
-    if (left < margin){
-      left = tile.left;
-      top = tile.bottom + gap <= bottom ? tile.bottom + gap : tile.top - gap - height;
-    }
-  }
-  preview.style.left = Math.max(margin, Math.min(left, right)) + "px";
-  preview.style.top = Math.max(margin, Math.min(top, bottom)) + "px";
-}
-
-function hidePhotoHover(){
-  if (!photoHover) return;
-  clearTimeout(photoHover.timer);
-  const {image} = photoHover;
-  photoHover = null;
-  if (image){
-    image.onload = image.onerror = null;
-    image.remove();
-    image.removeAttribute("src");
-  }
-  $("photoHoverPreview").hidden = true;
-}
-
-function refreshPhotoHover(){
-  const {anchor, photo} = photoHover;
-  if (anchor.title){ hidePhotoHover(); return; }
-  if ($("photoHoverPreview").hidden) return;
-  $("photoHoverInfo").textContent = anchor.dataset.photoTooltip ?? photoHoverText(photo);
-  placePhotoHover(anchor);
-}
-
-function startPhotoHover(anchor, photo){
-  hidePhotoHover();
-  const hover = photoHover = {anchor, photo, page:state.page};
-  hover.timer = setTimeout(() => {
-    if (!anchor.isConnected || document.hidden || state.page !== hover.page || state.shown || anchor.title){
-      hidePhotoHover(); return;
-    }
-    const image = hover.image = new Image();
-    image.alt = "";
-    loadThumbnail(image, thumbnailURL(photo, 800), async ok => {
-      if (ok){
-        try { await image.decode(); } catch { ok = false; }
-      }
-      if (photoHover !== hover) return;
-      if (!ok || !anchor.getClientRects().length){ hidePhotoHover(); return; }
-      const ratio = image.naturalWidth / image.naturalHeight;
-      image.style.width = `min(100%, ${380 * ratio}px, ${50 * ratio}vh)`;
-      const preview = $("photoHoverPreview");
-      preview.prepend(image);
-      preview.hidden = false;
-      refreshPhotoHover();
-    });
-  }, 250);
-}
-
-function bindPhotoHover(anchor, photo){
-  anchor.onpointerenter = event => {
-    if (event.pointerType === "mouse" && !anchor.title && !state.shown) startPhotoHover(anchor, photo);
-  };
-  anchor.onpointerleave = () => {
-    if (photoHover?.anchor === anchor) hidePhotoHover();
-  };
-}
-
-window.addEventListener("scroll", hidePhotoHover, {capture:true, passive:true});
-window.addEventListener("resize", hidePhotoHover);
+const photoHover = createPhotoHover(() => state.shown);
 
 function unlinkThumb(job){
   const {queue, previous, next} = job;
@@ -2774,7 +2498,7 @@ function unqueueThumb(el){
 }
 
 function releaseThumbs(root){
-  if (photoHover && root.contains(photoHover.anchor)) hidePhotoHover();
+  if (root.contains(photoHover.current?.anchor ?? null)) photoHover.hide();
   if (!thumbQueue.size && !activeThumbs.size) return;
   const release = el => {
     const queued = unqueueThumb(el);
@@ -2793,7 +2517,7 @@ function removeThumbTree(root){
 }
 
 function refreshPhotoThumbnails(photo){
-  if (photoHover?.photo.id === photo.id) hidePhotoHover();
+  if (photoHover.current?.photo.id === photo.id) photoHover.hide();
   let refreshWindow = false;
   for (const el of document.querySelectorAll(`[data-thumb-pid="${photo.id}"]`)){
     const {size, virtualized, valid, loaded} = el.thumbJob;
@@ -2880,15 +2604,6 @@ function nextThumb(){
   if (!measuringThumbQueue.first) return nextReadyThumb(bufferedThumbQueue);
 }
 
-function loadThumbnail(image, url, done){
-  const finish = ok => {
-    image.onload = image.onerror = null;
-    done(ok);
-  };
-  image.onload = () => finish(true);
-  image.onerror = () => finish(false);
-  image.src = url;
-}
 
 function paintThumb(job, image){
   image.alt = "";
@@ -3021,358 +2736,10 @@ function pumpDetailThumb(){
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) hidePhotoHover();
+  if (document.hidden) photoHover.hide();
   schedulePump();
   pumpDetailThumb();
 });
-
-let stripItems = [], stripPhotoQuery;
-
-function rawBadge(it){
-  const badge = document.createElement("span");
-  badge.className = "raw-badge";
-  badge.textContent = "RAW";
-  badge.title = "RAW file available";
-  badge.setAttribute("aria-label", "RAW file available");
-  badge.hidden = !it.has_raw;
-  return badge;
-}
-
-function renderStrip(items, version, query){
-  stripItems = items.map(it => mergePhoto(it, version));
-  stripPhotoQuery = query;
-  prunePhotos();
-  const box = $("strip");
-  releaseThumbs(box);
-  box.innerHTML = "";
-  const deck = stripItems;
-  deck.forEach(it => {
-    const wrap = document.createElement("div");
-    wrap.className = "cellwrap";
-    const b = document.createElement("button");
-    b.className = "cell";
-    b.classList.toggle("has-raw", !!it.has_raw);
-    b.innerHTML = '<span class="noimg"></span><span class="cap"></span>';
-    b.querySelector(".noimg").textContent = (it.ext || "").toUpperCase();
-    b.querySelector(".cap").textContent = (it.taken || "").slice(0, 10);
-    b.setAttribute("aria-label", "Open photo " + it.filename);
-    bindPhotoHover(b, it);
-    b.onclick = () => openDetail(it, deck);
-    b.appendChild(noteIcon(it));
-    b.appendChild(rawBadge(it));
-    wrap.appendChild(b);
-    wrap.appendChild(ratingControl(it));
-    box.appendChild(wrap);
-    queueThumb(b, it, 200);
-  });
-}
-
-/* ---------- text list ---------- */
-let listItems = [], listPhotoQuery;
-
-function act(action, id){
-  return postJSON("/api/" + action + "/" + id)
-    .catch(e => toast(requestMessage(e, "Could not open the file.")));
-}
-
-function rawFileInfo(it, buttonClass = "act"){
-  const files = it.has_raw ? it.raw_files || [] : [];
-  if (!files.length) return null;
-  const box = document.createElement("div"); box.className = "raw-files";
-  files.forEach(file => {
-    const row = document.createElement("div"); row.className = "raw-file";
-    const label = document.createElement("span"); label.className = "raw-file-label";
-    label.textContent = "RAW file";
-    const path = document.createElement("div"); path.className = "raw-path";
-    path.textContent = file.path; path.title = file.path;
-    row.append(label, path);
-    if (state.files){
-      const button = document.createElement("button"); button.className = buttonClass + " raw-reveal";
-      button.textContent = "Show RAW in Explorer";
-      button.onclick = () => act("reveal-raw/" + it.id, file.id);
-      row.appendChild(button);
-    }
-    box.appendChild(row);
-  });
-  return box;
-}
-
-/* The band names come from the server with the photo, so the card and the
-   panels cannot disagree about where "soft" begins. The numbers are there for
-   whoever is tuning those bounds by eye. */
-function sharpText(it){
-  return "centre " + it.sharp_center_l + " (" + Math.round(it.sharp_center) + ")" +
-    "  ·  edges " + it.sharp_edge_l + " (" + Math.round(it.sharp_edge) + ")" +
-    (it.focus ? "  ·  " + it.focus : "");
-}
-
-function duplicateGroupControl(photo){
-  const group = document.createElement("div"); group.className = "duplicate-group";
-  const status = document.createElement("div"); status.setAttribute("role", "status");
-  const paths = document.createElement("div"); paths.className = "duplicate-paths";
-  const button = document.createElement("button"); button.className = "act2 duplicate-group-toggle";
-  button.textContent = "Show duplicate group";
-  const members = [];
-  group.append(status, paths, button);
-  button.onclick = async () => {
-    button.disabled = true;
-    status.textContent = "Loading duplicate group…";
-    try {
-      const query = new URLSearchParams({sort:"folder", offset:members.length});
-      const {data, version} = await ask("duplicate-group-" + photo.id, "/api/photos/" + photo.id + "/duplicates?" + query, true);
-      if (!group.isConnected) return;
-      if (data.total < 2){
-        paths.replaceChildren();
-        members.length = 0;
-        status.textContent = "No other copies are currently in the catalogue.";
-        button.textContent = "Show duplicate group";
-        return;
-      }
-      for (const record of data.items){
-        const index = members.length;
-        members.push({record, version});
-        const copy = document.createElement("button"); copy.className = "act2";
-        copy.textContent = record.path + (record.id === photo.id ? " (this file)" : "");
-        copy.onclick = () => {
-          const deck = members.map(({record, version}) => mergePhoto(record, version));
-          openDetail(deck[index], deck);
-        };
-        paths.appendChild(copy);
-      }
-      status.textContent = nf(data.total) + " matching files in the catalogue.";
-      button.textContent = "Show more files";
-      button.hidden = members.length >= data.total;
-    } catch (error){
-      if (group.isConnected && error.name !== "AbortError"){
-        status.textContent = error.status === 404
-          ? "Restart the PhotoStats server to load duplicate groups, then try again."
-          : requestMessage(error, "Could not load the duplicate group.");
-      }
-    } finally {
-      button.disabled = false;
-    }
-  };
-  return group;
-}
-
-/* The summary under a row. Expanded rows do not close one another: that way
-   several frames can be laid out side by side and compared without losing your
-   place in the list. */
-function expandRow(row, it){
-  hidePhotoHover();
-  const next = row.nextElementSibling;
-  if (next && next.classList.contains("lexp")){   // clicking again collapses it
-    removeThumbTree(next);
-    row.classList.remove("open");
-    return;
-  }
-  const box = document.createElement("div");
-  box.className = "lexp";
-  box.innerHTML =
-    '<button class="pic"><span class="noimg"></span></button>' +
-    '<div class="info"><div class="facts"></div><div class="path"></div>' +
-    '<div class="tagline"></div><div class="acts2"></div></div>';
-
-  const pic = box.querySelector(".pic");
-  pic.querySelector(".noimg").textContent = it.ext.toUpperCase();
-  pic.setAttribute("aria-label", "Open photo " + it.filename);
-  bindPhotoHover(pic, it);
-  pic.onclick = () => openDetail(it);
-  const path = box.querySelector(".path");
-  path.textContent = it.path;
-  path.title = it.path;
-  const rawInfo = rawFileInfo(it, "act2");
-  if (rawInfo) path.after(rawInfo);
-
-  const facts = box.querySelector(".facts");
-  const line = (text, hex) => {
-    if (!text) return;
-    const d = document.createElement("div");
-    if (hex){
-      const sw = document.createElement("i");
-      sw.className = "sw";
-      sw.style.background = hex;
-      d.appendChild(sw);
-    }
-    d.appendChild(document.createTextNode(text));
-    facts.appendChild(d);
-  };
-
-  const fl = state.eq ? it.focal35 : it.focal;
-  line(it.taken + (it.date_src === "file" ? "  (file date)" : ""));
-  if (it.has_raw) line("RAW file available");
-  line([it.camera, it.lens].filter(Boolean).join("  ·  ") || "camera not specified");
-  line([fl ? Math.round(fl) + " mm" : null,
-        it.fnumber ? "f/" + it.fnumber : null,
-        it.shutter,
-        it.iso ? "ISO " + it.iso : null].filter(Boolean).join("  ·  "));
-  if (it.color){
-    const mixed = it.color_share && it.color_share < state.mixedMax;
-    line((mixed ? "mixed, most often " + it.color : it.color) +
-         (it.color_share ? ", " + Math.round(it.color_share * 100) + "% of frame" : ""),
-         it.color_hex);
-  }
-  if (it.color_center){
-    const cmix = it.color_center_share && it.color_center_share < state.mixedMax;
-    line("centre: " + (cmix ? "mixed, most often " + it.color_center
-                            : it.color_center) +
-         (it.color_center_share
-            ? ", " + Math.round(it.color_center_share * 100) + "%" : ""),
-         it.color_center_hex);
-  }
-  if (it.brightness !== null && it.brightness !== undefined)
-    line("brightness " + Math.round(it.brightness * 100) + "%  ·  contrast " +
-         it.contrast.toFixed(2));
-  if (it.sharp_center !== null && it.sharp_center !== undefined)
-    line("sharpness: " + sharpText(it));
-  line((it.width && it.height ? it.width + "×" + it.height + "  ·  " : "") +
-       (it.size / 1048576).toFixed(1) + " MB  ·  " + nf(it.size) + " bytes");
-  if (it.dup_n > 1){
-    line(it.dup_n + " matching files in the catalogue.");
-    facts.after(duplicateGroupControl(it));
-  }
-
-  box.querySelector(".tagline").appendChild(tagControl(it));
-
-  const acts = box.querySelector(".acts2");
-  acts.appendChild(ratingControl(it));
-  [state.files && ["show in explorer", () => act("reveal", it.id)],
-   state.files && ["open file", () => act("open", it.id)],
-   ["whole folder", () => { state.filters.folder = it.folder; load(); }],
-   ["large", () => openDetail(it)]
-  ].filter(Boolean).forEach(([label, fn]) => {
-    const b = document.createElement("button");
-    b.className = "act2";
-    b.textContent = label;
-    b.onclick = fn;
-    acts.appendChild(b);
-  });
-
-  row.classList.add("open");
-  row.after(box);
-  queueThumb(pic, it, 260);
-}
-
-let lastGroup = null;
-
-/* The folders of the current selection. With a month or a camera filtered, it is
-   more useful to see where those photos live before paging through them one by
-   one. */
-function renderFolders(data){
-  listItems = []; listPhotoQuery = undefined;
-  prunePhotos();
-  const box = $("list");
-  releaseThumbs(box);
-  box.innerHTML = "";
-  $("sheetFoot").innerHTML = "";
-  if (!data.items.length){
-    box.innerHTML = '<div class="empty">Nothing matches these conditions.</div>';
-    $("sheetNote").textContent = "";
-    return;
-  }
-  data.items.forEach(it => {
-    const b = document.createElement("button");
-    b.className = "frow" + (isOn("folder", it.folder) ? " on" : "");
-    b.innerHTML = '<span class="fpath"></span><span class="fspan"></span>' +
-                  '<span class="fnum"></span>';
-    // direction:rtl clips the path from the left — the tail matters more
-    b.querySelector(".fpath").textContent = it.folder + "\u200e";
-    b.querySelector(".fpath").title = it.folder;
-    b.querySelector(".fspan").textContent =
-      (it.first || "").slice(0, 7) + " — " + (it.last || "").slice(0, 7);
-    b.querySelector(".fnum").textContent = nf(it.n);
-    b.onclick = () => toggleFilter("folder", it.folder);
-    box.appendChild(b);
-  });
-  $("sheetNote").textContent = nf(data.total) +
-    plural(data.total, " folder", " folders");
-}
-
-/* While the list is sorted by sharpness, the last column shows the number it is
-   sorted by instead of the focal length — a sort you cannot see is a sort you
-   cannot check, and these numbers are what the bands are tuned against. */
-const SHARP_SORTS = {
-  sharpness: it => it.sharp_center === null || it.sharp_edge === null ? null
-    : Math.max(it.sharp_center, it.sharp_edge),
-  sharp_center: it => it.sharp_center,
-  sharp_edge: it => it.sharp_edge,
-};
-function sharpSort(){ return SHARP_SORTS[state.sort]; }
-function sharpValue(it){
-  const v = SHARP_SORTS[state.sort](it);
-  return v === undefined ? null : v;
-}
-
-function renderList(data, append, version, query){
-  $("flHead").textContent = sharpSort() ? "sharp" : "mm";
-  $("flHead").title = sharpSort() ? "The sharpness the list is sorted by" : "";
-  const box = $("list");
-  if (!append){
-    releaseThumbs(box);
-    box.innerHTML = ""; listItems = []; lastGroup = null;
-    listPhotoQuery = query;
-    prunePhotos();
-  }
-  if (!data.items.length && !append){
-    box.innerHTML = '<div class="empty">Nothing matches these conditions.<br>' +
-      'Remove one of the filters above.</div>';
-  }
-  data.items.forEach(record => {
-    const it = mergePhoto(record, version);
-    listItems.push(it);
-    const b = document.createElement("button");
-    b.className = "lrow";
-    b.innerHTML = '<span class="c-time"></span><span class="c-name"></span>' +
-      '<span class="c-tags"></span>' +
-      '<span class="c-cam"></span><span class="c-lens"></span><span class="c-fl"></span>';
-    const put = (cls, v) => { const e = b.querySelector(cls); e.textContent = v; e.title = v; };
-    const fl = state.eq ? it.focal35 : it.focal;
-    put(".c-time", (it.taken || "").slice(0, 16));
-    const name = it.filename + (it.dup_n > 1 ? "  ×" + it.dup_n : "");
-    const nm = document.createElement("span");
-    nm.className = "nm";
-    nm.textContent = name;
-    bindPhotoHover(nm, it);
-    b.querySelector(".c-name").append(nm, rawBadge(it), noteIcon(it));
-    // read-only here: the row is a button, and the editor belongs where there is
-    // room for it — open the row or the card to change them
-    b.querySelector(".c-tags").dataset.pid = it.id;
-    put(".c-tags", tagsOf(it).join(" "));
-    if (state.filters.dup){
-      const group = it.filename.toLowerCase() + "|" + it.size + "|" + it.taken;
-      if (lastGroup !== null && group !== lastGroup) b.classList.add("gsep");
-      lastGroup = group;
-    }
-    put(".c-cam", it.camera || "—");
-    put(".c-lens", it.lens || "—");
-    if (sharpSort()){
-      const v = sharpValue(it);
-      put(".c-fl", v === null ? "—" : Math.round(v));
-    } else {
-      put(".c-fl", fl ? Math.round(fl) : "—");
-    }
-    b.onclick = () => expandRow(b, it);
-    box.appendChild(b);
-  });
-  // how many the selection holds in all, not how many are listed: the arrows in
-  // the photo card ask for the next page when they run past what is loaded
-  state.listTotal = data.total;
-  $("sheetNote").textContent = nf(data.total) + " photos" +
-    (data.total > listItems.length ? " · listed " + nf(listItems.length) : "");
-  const foot = $("sheetFoot"); foot.innerHTML = "";
-  if (listItems.length < data.total){
-    const m = document.createElement("button");
-    m.className = "more";
-    m.textContent = "show " + nf(Math.min(state.limit, data.total - listItems.length)) + " more";
-    m.onclick = () => loadPhotos(listItems.length);
-    foot.appendChild(m);
-  }
-}
-
-function photoTakenText(photo){
-  if (!photo.taken) return "—";
-  return photo.taken + (photo.date_src === "file" ? " (from file date)" : "");
-}
 
 /* ---------- photo card ----------
    The card remembers the set it was opened from, so the arrows flip through
@@ -3380,7 +2747,7 @@ function photoTakenText(photo){
    ten random frames if from the preview strip. Flipping through the list from
    a thumbnail in the strip would jump somewhere else in the archive. */
 function openDetail(it, deck, timelineDay = null){
-  hidePhotoHover();
+  photoHover.hide();
   it = photos.get(it.id) || mergePhoto(it);
   state.timelineDay = timelineDay;
   state.deck = deck || listItems;
@@ -3437,7 +2804,7 @@ function openDetail(it, deck, timelineDay = null){
         '<button class="act" data-a="folder">All photos in this folder</button>'
       : '<button class="act primary" data-a="folder">All photos in this folder</button>' +
         '<div class="card-note">Opening files works only on the computer running ' +
-        'photostats, and only while network access is off.</div>') +
+        'PhotoArchiveMax, and only while network access is off.</div>') +
     '<button class="act" data-a="close">Close</button></div></div>';
   d.querySelector("h3").textContent = it.filename;
   d.querySelector("h3").appendChild(rawBadge(it));
@@ -3481,6 +2848,7 @@ function openDetail(it, deck, timelineDay = null){
     if (a === "close") return closeDetail();
     if (a === "folder"){
       closeDetail();
+      if (state.page === "tasks" || state.page === "indepth") return filterSelectionFolder(it.folder);
       if (state.page === "timeline"){ state.filters = {}; $("q").value = ""; }
       state.filters.folder = [it.folder];
       state.statsLoaded = false;
@@ -3597,7 +2965,7 @@ $("veil").onclick = e => { if (e.target === $("veil")) closeDetail(); };
    only then out of the photo — closing both at once loses your place. */
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape") return;
-  if (photoHover){ hidePhotoHover(); return; }
+  if (photoHover.current){ photoHover.hide(); return; }
   if (full()) toggleFull(state.shown); else closeDetail();
 });
 /* Arrows flip through the selection while a photo is open — the whole-window
@@ -3618,11 +2986,6 @@ function toast(msg){
 }
 
 /* ---------- loading ---------- */
-function loadFolders(){
-  return loadPanel("selection", "/api/folders?" + params(),
-    "list", "Could not load the folder list.", renderFolders);
-}
-
 /* The tree is its own archive-wide snapshot. Filtering or polling scan status
    must not silently refresh it or change the branches someone is inspecting. */
 let directoryData = null;
@@ -3766,6 +3129,7 @@ $("timelineOrder").value = photoTimeline.order;
 $("timelineRating").value = photoTimeline.ratingMode;
 $("timelineUnrated").checked = photoTimeline.includeUnrated;
 $("timelineLimit").checked = photoTimeline.limitDaily;
+$("timelineShowSharpness").checked = false;
 $("portfolioShowBorders").checked = photoTimeline.showDayBorders;
 $("portfolioShowDates").checked = photoTimeline.showDates;
 $("portfolioShowBigPics").checked = photoTimeline.showBigPics;
@@ -5268,6 +4632,7 @@ function analyseTimelineDay(day){
   state.filters = {day:[day]};
   $("q").value = "";
   state.statsLoaded = false;
+  enterSelectionPage("statistics");
   setView("files", false);
   navigatePage("statistics");
 }
@@ -5333,20 +4698,21 @@ function updateTimelineDayControls(day){
   actions.querySelector(".timeline-all-retry").hidden = !day.allError;
 }
 
-function updateTimelinePhotoInfo(button, it){
-  const t = photoTimeline, portfolio = t.view === "portfolio", compact = portfolio && !t.showBigPics;
-  const badge = button.querySelector(".timeline-badge"), rating = !portfolio || compact ? effRating(it) : null;
-  badge.textContent = !rating ? "" : rating === "great" ? "5+" : rating === "bad" ? "✗ bad" : "★".repeat(+rating);
+function updatePhotoTileInfo(button, it){
+  const caption = button.querySelector(".portfolio-caption");
+  const compact = caption && !photoTimeline.showBigPics;
+  const featured = caption && portfolioFeatured(it);
+  const badge = button.querySelector(".timeline-badge"), rating = !caption || compact ? effRating(it) : null;
+  badge.textContent = ratingBadgeText(rating);
   badge.hidden = !rating;
   const info = button.dataset.photoTooltip = photoHoverText(it, !compact);
-  button.title = portfolio && portfolioFeatured(it) ? info : "";
+  button.title = featured ? info : "";
   const ratingLabel = compact && rating
     ? "\nRating: " + (rating === "great" ? "5+" : rating === "bad" ? "Bad" : rating + "/5") : "";
   button.setAttribute("aria-label", info + ratingLabel);
-  if (photoHover?.anchor === button) refreshPhotoHover();
-  if (portfolio){
-    const caption = button.querySelector(".portfolio-caption");
-    caption.textContent = portfolioFeatured(it) ? it.comment || "" : "";
+  if (photoHover.current?.anchor === button) photoHover.refresh();
+  if (caption){
+    caption.textContent = featured ? it.comment || "" : "";
     caption.hidden = !caption.textContent;
     return;
   }
@@ -5356,8 +4722,20 @@ function updateTimelinePhotoInfo(button, it){
   button.querySelector(".timeline-annotations").hidden = !(hasTags || hasComment);
 }
 
-function refreshTimelineAnnotations(it){
-  photoNodes(".timeline-photo", it.id).forEach(button => updateTimelinePhotoInfo(button, it));
+function updatePhotoTileSharpness(button, it){
+  button.querySelector(".timeline-sharpness")?.remove();
+  const scores = [[it.sharp_center, it.sharp_center_l], [it.sharp_edge, it.sharp_edge_l]]
+    .filter(([value]) => Number.isFinite(value));
+  if (!scores.length) return;
+  const overlay = document.createElement("span");
+  overlay.className = "timeline-sharpness";
+  for (const [value, band] of scores){
+    const score = document.createElement("span");
+    score.dataset.sharpnessBand = band || "";
+    score.textContent = value;
+    overlay.appendChild(score);
+  }
+  button.appendChild(overlay);
 }
 
 function invalidatePortfolioFillers(id){
@@ -5371,7 +4749,7 @@ function invalidatePortfolioFillers(id){
   schedulePhotoTimeline();
 }
 
-function createTimelinePhoto(day, it){
+function createPhotoTile(it, portfolio = false){
   const button = document.createElement("button"); button.className = "timeline-photo";
   if (!it){
     button.classList.add("pending"); button.disabled = true;
@@ -5379,7 +4757,6 @@ function createTimelinePhoto(day, it){
     return button;
   }
   button.dataset.pid = it.id;
-  const portfolio = photoTimeline.view === "portfolio";
   if (portfolio){
     const caption = document.createElement("span"); caption.className = "portfolio-caption";
     caption.setAttribute("aria-hidden", "true"); button.appendChild(caption);
@@ -5397,9 +4774,15 @@ function createTimelinePhoto(day, it){
     });
     button.appendChild(annotations);
   }
-  updateTimelinePhotoInfo(button, it);
-  bindPhotoHover(button, it);
-  button.onclick = () => openTimelinePhoto(day, it.id, button);
+  updatePhotoTileInfo(button, it);
+  updatePhotoTileSharpness(button, it);
+  photoHover.bind(button, it);
+  return button;
+}
+
+function createTimelinePhoto(day, it){
+  const button = createPhotoTile(it, photoTimeline.view === "portfolio");
+  if (it) button.onclick = () => openTimelinePhoto(day, it.id, button);
   return button;
 }
 
@@ -5642,7 +5025,7 @@ function renderPortfolioStream(){
       }
       else if (!entry.portfolioDate){
         const button = tile.firstElementChild;
-        if (!newTile && modeChanged) updateTimelinePhotoInfo(button, photo);
+        if (!newTile && modeChanged) updatePhotoTileInfo(button, photo);
         if (orderChanged){
           row.portfolioNodes.set(entry.portfolioIndex, tile);
           row.photoNodes.set(entry.portfolioIndex, button);
@@ -5907,7 +5290,7 @@ $("timelineOrder").onchange = () => {
 };
 
 async function openTimelinePhoto(day, id, button = null, deck = null){
-  hidePhotoHover();
+  photoHover.hide();
   const t = photoTimeline, epoch = t.epoch, serial = day.serial;
   const current = () => epoch === t.epoch && serial === day.serial &&
     state.page === "timeline" && t.days[t.dayIndices.get(day.day)] === day;
@@ -6012,13 +5395,20 @@ function refreshTimelinePhoto(it){
   if (state.page === "timeline") refreshTimelineDay(value);
 }
 
+function pageFromLocation(){
+  const page = location.hash.slice(1);
+  return ["directories", "timeline", "tasks", "indepth"].includes(page) ? page : "statistics";
+}
+
 function showPage(){
-  const page = ["#directories", "#timeline"].includes(location.hash) ? location.hash.slice(1) : "statistics";
+  const page = pageFromLocation();
   // A history traversal can emit both popstate and hashchange. Restore once,
   // otherwise the second callback can undo the user's next scroll.
   if (state.pageShown === page) return;
   state.pageShown = page;
-  if (state.page !== page){ hidePhotoHover(); closeDetail(); closeTimelineBulk(); }
+  if (state.page !== page){ photoHover.hide(); closeDetail(); closeTimelineBulk(); }
+  if (state.page === "statistics" && page !== "statistics") clearTimeout(geoLevelTimer);
+  if (state.page === "indepth" && page !== "indepth") indepthPage.leave();
   if (state.page === "timeline" && page !== "timeline"){
     photoTimeline.scrollY = window.scrollY;
     clearTimeout(photoTimeline.resizeTimer); photoTimeline.resizeTimer = 0;
@@ -6034,18 +5424,27 @@ function showPage(){
     photoTimeline.days.forEach(day => { day.details = null; });
   }
   state.page = page;
-  const directories = page === "directories", timeline = page === "timeline", statistics = page === "statistics";
+  const directories = page === "directories", timeline = page === "timeline";
+  const statistics = page === "statistics", tasks = page === "tasks";
+  const indepth = page === "indepth";
+  const selectionChanged = (statistics || tasks || indepth) && enterSelectionPage(page);
   $("directories").hidden = !directories;
   $("photoTimeline").hidden = !timeline;
-  document.querySelector(".wrap").hidden = !statistics || !!state.empty;
+  $("statisticsPanel").hidden = !statistics;
+  $("tasks").hidden = !tasks;
+  $("indepth").hidden = !indepth;
+  const wrap = document.querySelector(".wrap");
+  wrap.classList.toggle("tasks-layout", tasks);
+  wrap.classList.toggle("indepth-layout", indepth);
+  wrap.hidden = !tasks && !indepth && (!statistics || !!state.empty);
   $("archiveEmpty").hidden = !statistics || !state.empty;
   $("statsLoadStatus").hidden = !statistics || !$("statsError").textContent;
   ["q", "csv", "chips", "tally"].forEach(id => { $(id).hidden = !statistics; });
-  ["pageStats", "pageDirectories", "pageTimeline"].forEach((id, i) => {
-    if (page === ["statistics", "directories", "timeline"][i]) $(id).setAttribute("aria-current", "page");
-    else $(id).removeAttribute("aria-current");
+  document.querySelectorAll(".pages a").forEach(link => {
+    if (link.hash === "#" + page) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
   });
-  document.title = "photostats — " + (directories ? "folders" : page);
+  document.title = "PhotoArchiveMax — " + (directories ? "folders" : page);
   measureTop();
   if (directories){
     if (directoryData) renderDirectories(); else loadDirectories();
@@ -6056,7 +5455,17 @@ function showPage(){
     thumbScrollDirection = 1;
     if (!photoTimeline.started) loadTimelineDays(); else layoutPhotoTimeline(false);
     photoTimeline.dirty.forEach(refreshTimelineDay);
+  } else if (indepth){
+    window.scrollTo(0, 0);
+    indepthPage.enter();
+  } else if (tasks){
+    if (selectionChanged) window.scrollTo(0, 0);
+    tasksPage.enter();
   } else if (!state.statsLoaded) load();
+  else {
+    if (selectionChanged) reloadSelection();
+    if (geoLevelPending && !$("g-geo").classList.contains("closed")) loadGeo();
+  }
 }
 $("directorySearch").oninput = renderDirectories;
 $("directoryRefresh").onclick = loadDirectories;
@@ -6066,28 +5475,14 @@ function navigatePage(page){
   if (location.hash !== "#" + page) history.pushState(null, "", "#" + page);
   showPage();
 }
-["pageStats", "pageDirectories", "pageTimeline"].forEach(id => {
-  $(id).onclick = event => {
+document.querySelectorAll(".pages a").forEach(link => {
+  link.onclick = event => {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    event.preventDefault(); navigatePage($(id).hash.slice(1));
+    event.preventDefault(); navigatePage(link.hash.slice(1));
   };
 });
 window.addEventListener("hashchange", showPage);
 window.addEventListener("popstate", showPage);
-
-/* Returns the request: the arrows in the photo card wait on it before stepping
-   into a page that was not loaded yet. */
-function loadPhotos(offset){
-  const query = params().toString();
-  return loadPanel("selection", "/api/photos?" + params({offset: offset || 0, limit: state.limit}),
-    "list", "Could not load the photo list.", ({data, version}) => renderList(data, offset > 0, version, query), true);
-}
-
-function loadStrip(){
-  const query = params().toString();
-  return loadPanel("random", "/api/random?" + params({n: 10}),
-    "strip", "Could not load random photos.", ({data, version}) => renderStrip(data.items, version, query), true);
-}
 
 /* ---------- what the scanner is doing ----------
    The scanner writes its progress into the database (jobs.py) and the page asks
@@ -6201,37 +5596,6 @@ async function pollJob(initial = false){
   }
 }
 
-/* ---------- a selection that waits for the scanner ----------
-   The selection is where the photographs come from: ten thumbnails, each
-   decoded from the original on the same disk the scanner is reading as fast as
-   it can. Opening the page during a pass made both crawl, so the panel waits
-   until the pass is over, or until it is asked for. Only at opening: photos
-   already on screen are not taken away by a pass that starts later. */
-function holdSelection(j){
-  state.held = true;
-  document.querySelector(".right").classList.add("held");
-  const box = $("held");
-  box.innerHTML = '<div class="empty"></div>';
-  box.firstChild.textContent = "The scanner is busy — " +
-    j.label.charAt(0).toLowerCase() + j.label.slice(1) + ". The photos are not " +
-    "loaded meanwhile: reading them off the disk the scanner is reading would " +
-    "slow down both. They appear here by themselves once the pass is over.";
-  const b = document.createElement("button");
-  b.className = "more";
-  b.textContent = "show them now";
-  b.onclick = releaseSelection;
-  box.appendChild(b);
-}
-
-function releaseSelection(){
-  if (!state.held) return;
-  state.held = false;
-  document.querySelector(".right").classList.remove("held");
-  if (state.page !== "statistics"){ state.statsLoaded = false; return; }
-  if (state.view === "folders") loadFolders(); else loadPhotos(0);
-  loadStrip();
-}
-
 let statsRendered = false;
 
 function showStatsError(message){
@@ -6240,21 +5604,64 @@ function showStatsError(message){
   measureTop();
 }
 
+const statsSharpnessRanges = ["sharpCenter", "sharpEdge"].map(id => {
+  const element = $(id), key = element.dataset.key, control = createSharpnessRange(element);
+  const unmeasured = element.querySelector("button");
+  unmeasured.onclick = () => toggleFilter(key, NONE);
+  element.addEventListener("change", event => {
+    if (event.target.type !== "range") return;
+    const selected = control.selection().map(band => band.k);
+    if (selected.join() === picked(key).join()) return;
+    if (selected.length) state.filters[key] = selected;
+    else delete state.filters[key];
+    load();
+  });
+  return {id, key, control, unmeasured};
+});
+let statsSharpnessBands = [];
+
+function syncStatsSharpness(){
+  if (!statsSharpnessBands.length) return;
+  for (const {key, control, unmeasured} of statsSharpnessRanges){
+    control.sync(statsSharpnessBands, picked(key));
+    unmeasured.setAttribute("aria-pressed", String(isOn(key, NONE)));
+  }
+}
+
+function renderStatsSharpness(d){
+  if (!statsSharpnessBands.length && d.sharpnessBands?.length){
+    statsSharpnessBands = d.sharpnessBands;
+    for (const {key} of statsSharpnessRanges) remember(key, statsSharpnessBands);
+    syncStatsSharpness();
+  }
+  let visible = false;
+  for (const {id, key, unmeasured} of statsSharpnessRanges){
+    const counts = d.charts[id] || [];
+    const missing = counts.find(item => item.k === NONE)?.v || 0;
+    unmeasured.hidden = !missing && !isOn(key, NONE);
+    unmeasured.textContent = missing ? "Not measured · " + nf(missing) : "Not measured";
+    visible ||= picked(key).length > 0 || counts.some(item => item.k !== NONE);
+  }
+  $("sharpCard").hidden = !statsSharpnessBands.length || !visible;
+}
+
 function load(){
+  if (state.page === "indepth") return indepthPage.enter();
   if (state.page === "directories") return loadDirectories();
   if (state.page === "timeline") return resetPhotoTimeline();
+  if (state.page === "tasks") return tasksPage.refreshSelection();
   const loadedAt = state.jobNow;
   const query = params().toString(), countsVersion = photoSelectionVersion;
   ctl["photo-counts"]?.abort();
   state.statsLoaded = false;
   $("statsRetry").disabled = true;
+  syncStatsSharpness();
   renderChips();
   $("csv").href = "/api/export?" + params();
-  $("pathsCsv").href = "/api/export/paths?" + params();
   const statsRequest = ask("stats", "/api/stats?" + query).then(d => {
     if (d?.empty !== true && !d?.charts) throw new Error("Invalid statistics response");
     state.empty = !!d.empty;
-    document.querySelector(".wrap").hidden = state.page !== "statistics" || state.empty;
+    if (state.page === "statistics") document.querySelector(".wrap").hidden = state.empty;
     $("archiveEmpty").hidden = state.page !== "statistics" || !state.empty;
     if (d.empty){
       $("tally").textContent = "No photos to show";
@@ -6263,7 +5670,7 @@ function load(){
     $("tally").innerHTML = "<b>" + nf(d.total) + "</b> of " + nf(d.totalAll) + " photos · " +
       (d.bytes/1073741824).toFixed(1) + " GB";
     // the list would say how many it holds; held back, the count comes from here
-    if (state.held) $("sheetNote").textContent = nf(d.total) + " photos";
+    if (state.held && state.page === "statistics") $("sheetNote").textContent = nf(d.total) + " photos";
     if (d.mixedMax) state.mixedMax = d.mixedMax;
     if (d.version) $("ver").textContent = "v" + d.version;
     state.files = !!d.files;
@@ -6312,18 +5719,7 @@ function load(){
         $(id + "Card").hidden = !items.length;
         if (items.length) renderRows(id, items, id, cap);
       });
-    /* Sharpness came after colour, so an archive can have one and not yet the
-       other. Until something has been measured the card would be a single bar
-       of "not specified", which says nothing the note below cannot. */
-    const sc = d.charts.sharpCenter || [], se = d.charts.sharpEdge || [];
-    const unmeasured = (sc.find(i => i.k === NONE) || {}).v || 0;
-    $("sharpCard").hidden = !sc.some(i => i.k !== NONE);
-    if (!$("sharpCard").hidden){
-      renderRows("sharpCenter", sc, "sharp_center", 6);
-      renderRows("sharpEdge", se, "sharp_edge", 6);
-      $("sharpNote").textContent = unmeasured
-        ? nf(unmeasured) + " not measured yet — run Analyse images" : "";
-    }
+    renderStatsSharpness(d);
     /* Always shown once the image analysis is done. Hiding it until a dominant
        colour was picked turned out to be needless: the centre colour filters by
        subject on its own — every frame with something black in the middle, say. */
@@ -6362,10 +5758,7 @@ function load(){
     }
     return false;
   });
-  if (!state.held){
-    if (state.view === "folders") loadFolders(); else loadPhotos(0);
-    loadStrip();
-  }
+  reloadSelection();
   loadGeo();
   loadTimeline("camera", {box: "tlCamera", note: "tlCameraNote", foot: "tlCameraFoot"});
   loadTimeline("lens", {box: "tlLens", note: "tlLensNote", foot: "tlLensFoot"});
@@ -6380,6 +5773,10 @@ document.querySelectorAll(".group-head").forEach(head => {
     const closed = g.classList.toggle("closed");
     head.setAttribute("aria-expanded", String(!closed));
     head.querySelector(".caret").textContent = closed ? "+" : "−";
+    if (g.id === "g-geo"){
+      if (closed) clearTimeout(geoLevelTimer);
+      else if (geoLevelPending) loadGeo();
+    }
   };
 });
 
@@ -6402,25 +5799,6 @@ $("q").oninput = e => {
     if (state.page === "statistics") load();
   }, 350);
 };
-$("reshuffle").onclick = loadStrip;
-
-function setView(view, reload = true){
-  state.view = view;
-  $("viewFiles").className = "toggle" + (view === "files" ? " on" : "");
-  $("viewFolders").className = "toggle" + (view === "folders" ? " on" : "");
-  const files = view === "files";
-  $("sortBy").disabled = !files;
-  $("sortDir").disabled = !files;
-  if (reload){ if (files) loadPhotos(0); else loadFolders(); }
-}
-$("viewFiles").onclick = () => setView("files");
-$("viewFolders").onclick = () => setView("folders");
-$("sortBy").onchange = () => { state.sort = $("sortBy").value; loadPhotos(0); };
-$("sortDir").onclick = () => {
-  state.dir = state.dir === "asc" ? "desc" : "asc";
-  $("sortDir").textContent = state.dir === "asc" ? "↑" : "↓";
-  loadPhotos(0);
-};
 ["tlCamera", "tlLens"].forEach(id => {
   $(id + "Span").onclick = () => {
     state.tlSpan = state.tlSpan === "active" ? "all" : "active";
@@ -6440,6 +5818,7 @@ $("eq").onclick = () => {
 
 /* What the scanner is doing is asked first, so that a pass already running can
    hold the selection back before it starts loading. */
+setupSelection();
 pollJob(true);
 </script>
 </body>

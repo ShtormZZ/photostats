@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# photostats — statistics for a personal photo archive
+# PhotoArchiveMax — statistics for a personal photo archive
 # Copyright (C) 2026 Sergey Inyutin
 #
 # This program is free software: you can redistribute it and/or modify it under
@@ -19,6 +19,8 @@ import argparse
 import datetime
 import io
 import ipaddress
+import json
+import math
 import os
 import secrets
 import sqlite3
@@ -32,10 +34,12 @@ import unicodedata
 import webbrowser
 from collections import OrderedDict
 from contextlib import closing, contextmanager, nullcontext
+from functools import cache
 from hashlib import blake2s, md5
 
-from flask import (Flask, Response, abort, g, jsonify, request, send_file,
+from flask import (Flask, Response, abort, g, jsonify, redirect, render_template, request, send_file,
                    send_from_directory)
+from werkzeug.datastructures import MultiDict
 from werkzeug.exceptions import HTTPException
 from werkzeug.serving import BaseWSGIServer, WSGIRequestHandler
 
@@ -85,7 +89,7 @@ thumbnail_reads = {}
 NONE_KEY = "__none__"
 NONE_LABEL = "not specified"
 
-app = Flask(__name__, static_folder=None)
+app = Flask(__name__, static_folder=None, template_folder=WEB_DIR)
 DB_PATH = os.path.join(APP_DIR, "photos.db")
 
 # The timeline is built as an unbroken run of months, so one photo with a
@@ -134,7 +138,7 @@ def files_here():
     return LOOPBACK_ONLY and is_loopback(request.remote_addr or "")
 
 
-FILES_REFUSED = ("Opening files works only on the computer running photostats, "
+FILES_REFUSED = ("Opening files works only on the computer running PhotoArchiveMax, "
                  "and only while network access is off")
 
 
@@ -230,6 +234,7 @@ SHARP_BUCKETS = [
     (0, 12, "very soft"), (12, 23, "soft"), (23, 37, "medium"),
     (37, 55, "sharp"), (55, BIG, "very sharp"),
 ]
+SHARP_BANDS = [{"k": f"{lo}-{hi}", "l": label} for lo, hi, label in SHARP_BUCKETS]
 SHARP_SOFT = 12       # below this, in both regions, a photo is soft throughout
 # One region counts as softer than the other when its measure is under this
 # share of the other's. Edges under half the centre was a tenth of the sample
@@ -462,6 +467,7 @@ class LruCache:
 
 
 STATS_CACHE = LruCache(64)
+INDEPTH_CACHE = LruCache(6)
 CATALOGUE_CACHE = LruCache(12)
 
 
@@ -500,7 +506,7 @@ def day_bounds(value):
     return value, following
 
 
-def build_where(skip=None, *, con=None):
+def build_where(skip=None, *, con=None, args=None):
     """Assembles the WHERE from the active filters. skip is the dimension (or
     several) left out, so that a chart does not truncate itself."""
     skips = set()
@@ -508,32 +514,32 @@ def build_where(skip=None, *, con=None):
         skips = {skip}
     elif skip:
         skips = set(skip)
+    if args is None:
+        args = request.args
 
     # Values arrive as repeated parameters (month=9&month=10) rather than a
     # comma-separated list: commas occur in camera and lens names, and in the map
     # bounds a comma separates the coordinates outright.
     clauses, params = [], []
     for key, col in SIMPLE_FILTERS.items():
-        vals = request.args.getlist(key)
+        vals = args.getlist(key)
         if not vals or key in skips:
             continue
-        parts = []
-        for v in vals:
-            if v == NONE_KEY:
-                parts.append(f"{col} IS NULL")
-            else:
-                parts.append(f"{col} = ?")
-                params.append(v)
+        parts = [f"{col} IS NULL"] if NONE_KEY in vals else []
+        present = [v for v in vals if v != NONE_KEY]
+        if present:
+            parts.append(f"{col} IN ({','.join('?' for _ in present)})")
+            params.extend(present)
         clauses.append("(" + " OR ".join(parts) + ")")
 
-    day = request.args.get("day")
+    day = args.get("day")
     if day and "day" not in skips:
         lo, hi = day_bounds(day)
         clauses.append("(taken >= ? AND taken < ?)")
         params += [lo, hi]
 
     for key in RANGE_DIMS:
-        vals = request.args.getlist(key)
+        vals = args.getlist(key)
         if not vals or key in skips:
             continue
         col = range_col(key)
@@ -548,14 +554,14 @@ def build_where(skip=None, *, con=None):
         clauses.append("(" + " OR ".join(parts) + ")")
 
     for key in ("color", "color_center"):
-        vals = request.args.getlist(key)
+        vals = args.getlist(key)
         if vals and key not in skips:
             expr = color_expr(key)
             clauses.append("(" + " OR ".join(f"({expr}) = ?" for _ in vals) + ")")
             params += vals
 
     for key in list(DERIVED_DIMS) + ["dup"]:
-        vals = request.args.getlist(key)
+        vals = args.getlist(key)
         if not vals or key in skips:
             continue
         guard, opts = derived_opts(key, con)
@@ -564,7 +570,7 @@ def build_where(skip=None, *, con=None):
             joined = " OR ".join(f"({c})" for c in conds)
             clauses.append(f"({guard} IS NOT NULL AND ({joined}))")
 
-    vals = request.args.getlist("rating")
+    vals = args.getlist("rating")
     if vals and "rating" not in skips:
         expr = rating_key()
         parts = []
@@ -576,7 +582,7 @@ def build_where(skip=None, *, con=None):
                 params.append(v)
         clauses.append("(" + " OR ".join(parts) + ")")
 
-    vals = request.args.getlist("tag")
+    vals = args.getlist("tag")
     if vals and "tag" not in skips:
         # Several tags mean "any of these", the way every other panel here reads.
         # Values are normalised on the way in, so a tag typed with a capital or
@@ -592,12 +598,12 @@ def build_where(skip=None, *, con=None):
         if parts:
             clauses.append("(" + " OR ".join(parts) + ")")
 
-    if request.args.get("baddate") and "baddate" not in skips:
+    if args.get("baddate") and "baddate" not in skips:
         lo, hi = year_range()
         clauses.append("(year < ? OR year > ?)")
         params += [lo, hi]
 
-    box = request.args.get("geo")
+    box = args.get("geo")
     if box and "geo" not in skips:
         try:
             s1, w1, n1, e1 = (float(x) for x in box.split(","))
@@ -606,7 +612,7 @@ def build_where(skip=None, *, con=None):
         except ValueError:
             pass
 
-    folder = request.args.get("folder")
+    folder = args.get("folder")
     if folder and "folder" not in skips:
         # A directory name can contain SQL wildcards; they must stay literal.
         prefix = os.path.join(folder, "")
@@ -614,10 +620,27 @@ def build_where(skip=None, *, con=None):
         clauses.append("(folder = ? OR folder LIKE ? ESCAPE '!')")
         params += [folder, prefix + "%"]
 
-    q = request.args.get("q")
+    q = args.get("q")
     if q:
         clauses.append("path LIKE ?")
         params.append("%" + q + "%")
+
+    if "cell" in args:
+        # All Selection views, including the path export, use the very same
+        # expressions and typed keys as GROUP BY. IS also matches the NULL bin.
+        axes = indepth_axes(args)
+        try:
+            keys = json.loads(args["cell"])
+        except (ValueError, RecursionError):
+            abort(400, description="Invalid heatmap cell")
+        if not isinstance(keys, list) or len(keys) != 2:
+            abort(400, description="Expected two heatmap keys")
+        for (_, expr), key in zip(axes, keys):
+            if key is not None and not (isinstance(key, str) or
+                                        type(key) in (int, float) and -2**63 <= key < 2**63):
+                abort(400, description="Invalid heatmap key")
+            clauses.append(f"({expr}) IS ?")
+            params.append(key)
 
     return ("WHERE " + " AND ".join(clauses) if clauses else ""), params
 
@@ -740,6 +763,188 @@ def color_counts(con, col="color"):
             for n in order if got.get(n)]
 
 
+# In-depth has its own filters. A dimension maps to a trusted
+# expression, with optional Statistics ranges and a natural display order.
+INDEPTH_GROUPS = {
+    "Time": {"year": "Year", "month": "Month", "hour": "Hour", "weekday": "Day of week"},
+    "Equipment": {"brand": "Camera brand", "camera": "Camera model", "lens": "Lens"},
+    "Exposure": {"exposure": "Shutter speed", "aperture": "Aperture", "iso": "ISO",
+                 "focal": "Focal length", "focal35": "Focal length (35 mm)"},
+    "Image": {"color": "Dominant colour", "color_center": "Centre colour",
+              "brightness": "Brightness", "contrast": "Contrast", "sharp_center": "Centre sharpness",
+              "sharp_edge": "Edge sharpness", "focus": "Focus"},
+    "Other": {"rating": "Rating", "size": "File size", "ext": "File format"},
+}
+INDEPTH_EXACT = tuple(INDEPTH_GROUPS["Exposure"])
+INDEPTH_FILTERS = ("year", *INDEPTH_GROUPS["Equipment"])
+INDEPTH_COLUMNS = {
+    **{key: col for key, col in SIMPLE_FILTERS.items() if key != "ym"},
+    **{key: col for key, (col, _) in RANGE_DIMS.items()},
+    "focal": "focal", "focal35": "focal35",
+    "weekday": "weekday",
+    "color": color_expr(), "color_center": color_expr("color_center"),
+    "focus": focus_label(), "rating": rating_key(),
+}
+INDEPTH_RANGES = {key: bands for key, (_, bands) in RANGE_DIMS.items()}
+INDEPTH_RANGES["focal35"] = FOCAL_BUCKETS
+
+
+def indepth_axes(args):
+    axes = []
+    for axis in ("x", "y"):
+        key = args.get(axis)
+        exact = args.get(axis + "_exact", "0")
+        if (key not in INDEPTH_COLUMNS or exact not in ("0", "1")
+                or exact == "1" and key not in INDEPTH_EXACT):
+            abort(400, description="Invalid heatmap axis or grouping")
+        expr = INDEPTH_COLUMNS[key]
+        if key in INDEPTH_RANGES and exact == "0":
+            expr = band_label(expr, INDEPTH_RANGES[key])
+        axes.append((key, expr))
+    if axes[0][0] == axes[1][0]:
+        abort(400, description="Choose two different axes")
+    return axes
+
+
+def indepth_labels(key, values):
+    order = []
+    if key in INDEPTH_RANGES:
+        order = [label for _, _, label in INDEPTH_RANGES[key]]
+    elif key == "rating":
+        order = RATING_ORDER
+    elif key in ("color", "color_center"):
+        order = COLOR_ORDER + [COLOR_MIXED, COLOR_UNKNOWN]
+    ranks = {label: i for i, label in enumerate(order)}
+
+    def label(v):
+        if v is None:
+            return "Unrated" if key == "rating" else NONE_LABEL
+        if key == "rating":
+            return rating_label(v)
+        if key == "weekday":
+            return ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")[v]
+        if key == "month" and 1 <= v <= 12:
+            return MONTH_NAMES[v - 1]
+        if key == "hour":
+            return f"{v:02d}:00"
+        if key == "ext":
+            return v.upper()
+        if isinstance(v, (int, float)):
+            number = str(int(v)) if int(v) == v else str(v)
+            if key == "exposure":
+                if 0 < v < 1 and round(1 / v) * v == 1:
+                    return f"1/{round(1 / v)} s"
+                return number + " s"
+            if key == "aperture":
+                return "f/" + number
+            if key in ("focal", "focal35"):
+                return number + " mm"
+        return str(v)
+
+    def sort_key(v):
+        return (v is None, ranks.get(v, len(order)), str(v).casefold() if isinstance(v, str) else v)
+
+    return [{"key": v, "label": label(v)} for v in sorted(values, key=sort_key)]
+
+
+# Keep sums and sample counts until the row, column and grand totals have
+# been accumulated. Averages of averages would overweight small cells.
+INDEPTH_MEANS = {
+    "sharpness": "MAX(sharp_center, sharp_edge)", "mean": "(sharp_center + sharp_edge) / 2.0",
+    "centre": "sharp_center",
+    "edges": "sharp_edge", "brightness": "brightness", "contrast": "contrast", "size": "size",
+}
+
+
+def indepth_data(con, axes, filters):
+    (x, x_sql), (y, y_sql) = axes
+    where, params = build_where(con=con, args=MultiDict(filters))
+    rating = rating_key()
+    sums = ", ".join(f"SUM({expr}), COUNT({expr})" for expr in INDEPTH_MEANS.values())
+    rows = con.execute(
+        f"SELECT {x_sql}, {y_sql}, COUNT(*), COUNT({rating}),"
+        f" SUM({rating} IN ('great','5','4')), SUM({rating} = 'great'), SUM({rating} = 'bad'),"
+        f" {sums} FROM visible_photos {where} GROUP BY 1, 2", params)
+    cells, columns, lines = [], {}, {}
+    total = [0] * (5 + 2 * len(INDEPTH_MEANS))
+
+    def metrics(values):
+        count, rated, good, great, bad = values[:5]
+        result = dict(count=count, rated=rated, good=good, great=great, bad=bad)
+        for i, name in enumerate(INDEPTH_MEANS):
+            amount, n = values[5 + 2*i:7 + 2*i]
+            result[name] = amount / n if n else None
+            result[name + "_n"] = n
+            if name == "size":
+                result["bytes"] = amount if n else None
+        return result
+
+    for row in rows:
+        a, b = row[:2]
+        values = [v or 0 for v in row[2:]]
+        cells.append(dict(x=a, y=b, **metrics(values)))
+        for target in (columns.setdefault(a, [0]*len(total)), lines.setdefault(b, [0]*len(total)), total):
+            for i, v in enumerate(values):
+                target[i] += v
+    xs, ys = indepth_labels(x, columns), indepth_labels(y, lines)
+    for labels, groups in ((xs, columns), (ys, lines)):
+        for item in labels:
+            item["total"] = metrics(groups[item["key"]])
+    return dict(x=xs, y=ys, cells=cells, total=metrics(total))
+
+
+def indepth_choices(con):
+    # One row per observed combination, not per photo. Indices into the
+    # sorted menus keep repeated camera and lens names out of the payload.
+    columns = ", ".join(SIMPLE_FILTERS[field] for field in INDEPTH_FILTERS)
+    rows = con.execute(f"SELECT DISTINCT {columns} FROM visible_photos").fetchall()
+    choices, indices = [], []
+    for i, field in enumerate(INDEPTH_FILTERS):
+        items = indepth_labels(field, {row[i] for row in rows})
+        if field == "year":
+            items.sort(key=lambda item: item["key"] or 0, reverse=True)
+        indices.append({item["key"]: j for j, item in enumerate(items)})
+        choices.append(dict(key=field, items=[
+            dict(k=NONE_KEY if item["key"] is None else str(item["key"]), l=item["label"])
+            for item in items]))
+    combinations = [[index[row[i]] for i, index in enumerate(indices)] for row in rows]
+    return choices, combinations
+
+
+@app.get("/api/indepth/options")
+def indepth_options():
+    with read_snapshot() as (con, _, snapshot_key):
+        key = (snapshot_key, "indepth_choices") if snapshot_key else None
+        cached = CATALOGUE_CACHE.get(key)
+        if cached is None:
+            cached = indepth_choices(con)
+            CATALOGUE_CACHE.put(key, cached)
+    choices, combinations = cached
+    return jsonify(groups=[dict(name=name, axes=[dict(key=k, label=v) for k, v in group.items()])
+                           for name, group in INDEPTH_GROUPS.items()],
+                   filters=choices, combinations=combinations,
+                   exact=INDEPTH_EXACT, sharpness=[lo for lo, _, _ in SHARP_BUCKETS],
+                   files=files_here(), mixedMax=MIXED_MAX, version=VERSION)
+
+
+@app.get("/api/indepth/heatmap")
+def indepth_heatmap():
+    # One sparse response supports all measures and instant value changes.
+    axes = indepth_axes(request.args)
+    filters = tuple((name, v) for name in INDEPTH_FILTERS
+                    for v in sorted(set(request.args.getlist(name))))
+    with read_snapshot() as (con, _, snapshot_key):
+        key = (snapshot_key, tuple(axes), filters) if snapshot_key else None
+        body = INDEPTH_CACHE.get(key)
+        if body is None:
+            data = indepth_data(con, axes, filters)
+    if body is None:
+        body = jsonify(data).get_data()
+        if len(body) <= 4 * MB:
+            INDEPTH_CACHE.put(key, body)
+    return app.response_class(body, mimetype="application/json")
+
+
 @app.get("/api/db/diagnostics")
 def api_db_diagnostics():
     with closing(db()) as con:
@@ -833,6 +1038,7 @@ def stats_data(con, total_all, years, show_files):
         "dupGroups": dup_groups,
         "dupRule": dupkey.rule_name(sig_ready(con)),
         "yearRange": [lo_year, hi_year],
+        "sharpnessBands": SHARP_BANDS,
         "charts": {
             "timeline": timeline,
             "month": months,
@@ -951,10 +1157,10 @@ def api_timeline():
                     "span": span_mode, "archiveMonths": archive_months})
 
 
-# The clustering grid: the smaller the cell, the finer the split. Longitude is
-# squeezed towards the poles, so its cell is wider — otherwise, at the latitude of
-# Moscow, clusters would be drawn out into narrow strips.
+# Latitude sets the cell size. Each latitude band widens its longitude cells
+# toward the poles to keep the width close to the height on the ground.
 GEO_CELLS = [10, 4, 2, 1, 0.4, 0.2, 0.08, 0.03, 0.012, 0.005, 0.002]
+GEO_UNITS_PER_DEGREE = 1_000_000
 
 TIMELINE_PAD = 6      # how many months of padding to leave at the ends of the period of use
 
@@ -967,19 +1173,36 @@ def api_geo():
     level = max(0, min(int(request.args.get("level", 3)), len(GEO_CELLS) - 1))
     cell = GEO_CELLS[level]
     limit = max(1, min(int(request.args.get("limit", 400)), 2000))
+    # Match the scanner's six decimal places so fractional cell boundaries are exact.
+    cell_units = round(cell * GEO_UNITS_PER_DEGREE)
+    # Shift by whole cells so SQLite can use integer division for latitude.
+    max_latitude_units = 90 * GEO_UNITS_PER_DEGREE
+    lat_offset = ((max_latitude_units + cell_units - 1) // cell_units) * cell_units
+
+    @cache
+    def longitude_cell_units(band):
+        center = ((band + 0.5) * cell_units - lat_offset) / GEO_UNITS_PER_DEGREE
+        center = max(-90, min(90, center))
+        return round(cell_units / max(math.cos(math.radians(center)), 0.1))
+
+    def longitude_index(band, lon_units):
+        return lon_units // longitude_cell_units(band)
 
     cond = "lat IS NOT NULL AND lon IS NOT NULL"
     with read_snapshot() as (con, _, snapshot_key):
         where, params = build_where(skip="geo", con=con)
         where = f"{where} AND {cond}" if where else f"WHERE {cond}"
         total, = con.execute(f"SELECT COUNT(*) FROM visible_photos AS photos {where}", params).fetchone()
+        con.create_function("geo_longitude_index", 2, longitude_index, deterministic=True)
         rows = con.execute(
-            f"SELECT CAST(lat / ? AS INT) AS gy, CAST(lon / ? AS INT) AS gx,"
-            f" COUNT(*) AS c, AVG(lat), AVG(lon),"
-            f" MIN(lat), MAX(lat), MIN(lon), MAX(lon),"
-            f" MIN(taken), MAX(taken)"
-            f" FROM visible_photos AS photos {where} GROUP BY gy, gx ORDER BY c DESC LIMIT ?",
-            [cell, cell] + params + [limit]).fetchall()
+            f"SELECT gy, geo_longitude_index(gy, CAST(ROUND(lon * {GEO_UNITS_PER_DEGREE}) AS INTEGER)) AS gx,"
+            " COUNT(*) AS c, AVG(lat), AVG(lon),"
+            " MIN(lat), MAX(lat), MIN(lon), MAX(lon),"
+            " MIN(taken), MAX(taken)"
+            f" FROM (SELECT (CAST(ROUND(lat * {GEO_UNITS_PER_DEGREE}) AS INTEGER) + ?) / ? AS gy,"
+            f" lat, lon, taken FROM visible_photos AS photos {where})"
+            " GROUP BY gy, gx ORDER BY c DESC LIMIT ?",
+            [lat_offset, cell_units] + params + [limit]).fetchall()
         with_geo = catalogue_count(con, snapshot_key, with_geo=True)
         all_photos = catalogue_count(con, snapshot_key)
 
@@ -1016,6 +1239,13 @@ SORTS = {
 }
 
 
+def photo_sort_order(field, direction):
+    # Only the fixed expressions and direction below enter the SQL.
+    order = "DESC" if direction == "desc" else "ASC"
+    columns = SORTS.get(field, SORTS["taken"])
+    return ", ".join(f"{column} {order}" for column in columns) + ", id"
+
+
 def thumb_version(path, mtime, file_size):
     if not isinstance(mtime, (int, float)) or not isinstance(file_size, int):
         return None
@@ -1041,11 +1271,11 @@ def photo_records(con, rows, details=True):
 
 def timeline_columns(details=False):
     if not details:
-        # Tooltips and annotation badges need no request per hovered thumbnail.
-        # Portfolio uses the whole-frame color and the same sharpness bands as Statistics.
+        # Tile overlays and tooltips use the same record. Portfolio also uses
+        # the whole-frame color and the Statistics sharpness bands for layout.
         return ("id, filename, taken, date_src, width, height, ext, has_raw, rating, mark, camera, lens, focal, focal35, fnumber,"
                 " path AS _thumb_path, size AS _thumb_size, mtime AS _thumb_mtime,"
-                f" iso, shutter, comment, color_hex, {SHARP_LABEL_COLS}, {TAG_COL}")
+                f" iso, shutter, comment, color_hex, sharp_center, sharp_edge, {SHARP_LABEL_COLS}, {TAG_COL}")
     return (
         "id, path, filename, folder, taken, year, date_src, brand, camera, lens,"
         " focal, focal35, iso, fnumber, shutter, exposure, width, height, size, ext, has_raw, mtime AS _thumb_mtime,"
@@ -1111,25 +1341,25 @@ def timeline_filter(default_mode="good", include_extra=True):
                       "WHERE timeline_tags.photo_id = photos.id "
                       f"AND timeline_tags.tag IN ({','.join('?' for _ in wanted)}))")
     field, value = timeline_extra_selection()
-    params = list(wanted)
     if include_extra and field and value:
-        column, buckets = TIMELINE_EXTRA_FILTERS[field]
-        # Keep the outer Timeline scan ordered by taken. A broad focal/aperture
-        # range otherwise made SQLite rescan its metric index and sort for
-        # each day (about 280 ms for eight days on a 100k-row fixture).
-        expression = f"timeline_extra.{column}"
-        if value == NONE_KEY:
-            condition = f"{expression} IS NULL"
-        elif buckets:
-            lo, hi = next((lo, hi) for lo, hi, _ in buckets if value == f"{lo}-{hi}")
-            condition = f"{expression} >= ? AND {expression} < ?"
-            params.extend((lo, hi))
-        else:
-            condition = f"{expression} = ?"
-            params.append(int(value) if field == "year" else value)
+        # The correlated lookup keeps the outer Timeline scan in capture order,
+        # even for a broad aperture or focal-length range.
+        condition, params = extra_photo_filter(field, value, alias="timeline_extra.")
         predicate += (" AND EXISTS (SELECT 1 FROM visible_photos AS timeline_extra "
                       f"WHERE timeline_extra.id = photos.id AND {condition})")
-    return predicate, params
+        return predicate, wanted + params
+    return predicate, wanted
+
+
+def extra_photo_filter(field, value, alias=""):
+    column, buckets = TIMELINE_EXTRA_FILTERS[field]
+    expression = alias + column
+    if value == NONE_KEY:
+        return f"{expression} IS NULL", []
+    if buckets:
+        lo, hi = next((lo, hi) for lo, hi, _ in buckets if value == f"{lo}-{hi}")
+        return f"{expression} >= ? AND {expression} < ?", [lo, hi]
+    return f"{expression} = ?", [int(value) if field == "year" else value]
 
 
 def timeline_option_search(value):
@@ -1137,7 +1367,8 @@ def timeline_option_search(value):
 
 
 @app.get("/api/timeline/options")
-def api_timeline_options():
+@app.get("/api/tasks/options", defaults={"tasks": True})
+def api_timeline_options(tasks=False):
     """Bounded, searchable choices under tag/rating filters, excluding their own selection."""
     fields = request.args.getlist("field")
     if len(fields) != 1 or fields[0] not in TIMELINE_EXTRA_FILTERS:
@@ -1153,7 +1384,8 @@ def api_timeline_options():
     query = timeline_option_search(request.args.get("q", "").strip())
     if len(query) > 200:
         abort(400, description="Option search is too long")
-    predicate, params = timeline_filter(include_extra=False)
+    filter_selection = tasks_filter if tasks else timeline_filter
+    predicate, params = filter_selection(include_extra=False)
     column, buckets = TIMELINE_EXTRA_FILTERS[field]
     with closing(db()) as con:
         if buckets:
@@ -1190,6 +1422,106 @@ def api_timeline_options():
                       "l": NONE_LABEL if key is None else str(key), "n": count} for key, count in rows]
     more = len(items) > limit
     return jsonify({"items": items[:limit], "next": offset + limit if more else None})
+
+
+TASK_COLORS = COLOR_ORDER + [COLOR_MIXED, COLOR_UNKNOWN]
+TASK_SHARPNESS_MIN = 0
+TASK_SHARPNESS_MAX = 100
+TASK_BUCKETS = {
+    "contrast": CONTRAST_BUCKETS,
+    "sharp_center": SHARP_BUCKETS,
+    "sharp_edge": SHARP_BUCKETS,
+}
+
+
+def task_sharpness_bound(name):
+    values = request.args.getlist(name)
+    if not values:
+        return None
+    try:
+        if len(values) == 1:
+            value = float(values[0])
+            if TASK_SHARPNESS_MIN <= value <= TASK_SHARPNESS_MAX:
+                return value
+    except ValueError:
+        pass
+    abort(400, description=f"Invalid Tasks filter: {name}")
+
+
+def tasks_filter(include_extra=True, *, con=None):
+    """Use the same matching rules for the task grid, options, and downloads."""
+    allowed = {"rating": [*RATING_ORDER, NONE_KEY], "color": TASK_COLORS}
+    for key, buckets in TASK_BUCKETS.items():
+        allowed[key] = [f"{lo}-{hi}" for lo, hi, _ in buckets]
+    allowed["contrast"].append(NONE_KEY)
+    args = MultiDict()
+    for key, choices in allowed.items():
+        values = request.args.getlist(key)
+        if len(values) > len(choices) or any(value not in choices for value in values):
+            abort(400, description=f"Invalid Tasks filter: {key}")
+        args.setlist(key, values)
+    wanted = list(dict.fromkeys(tags.normalize(value) for value in request.args.getlist("tag")))
+    if None in wanted or len(wanted) > 100:
+        abort(400, description="Invalid Tasks tags")
+    args.setlist("tag", wanted)
+    if folder := request.args.get("folder"):
+        args["folder"] = folder
+    where, params = build_where(args=args, con=con)
+    predicate = where.removeprefix("WHERE ") or "1"
+    for key in ("sharp_center", "sharp_edge"):
+        lo = task_sharpness_bound(f"{key}_min")
+        hi = task_sharpness_bound(f"{key}_max")
+        if lo is not None and hi is not None and lo > hi:
+            abort(400, description=f"Invalid Tasks sharpness range: {key}")
+        if lo is not None:
+            predicate += f" AND {key} >= ?"
+            params.append(lo)
+        if hi is not None:
+            predicate += f" AND {key} <= ?"
+            params.append(hi)
+    field, value = timeline_extra_selection()
+    if include_extra and field and value:
+        condition, extra_params = extra_photo_filter(field, value)
+        predicate += " AND " + condition
+        params.extend(extra_params)
+    return predicate, params
+
+
+@app.get("/api/tasks/filters")
+def api_tasks_filters():
+    return jsonify(
+        ratings=[{"k": key, "l": RATING_LABELS.get(key, key)} for key in RATING_ORDER]
+        + [{"k": NONE_KEY, "l": "Unrated"}],
+        colors=[{"k": key, "l": key, "c": COLOR_SWATCH[key]} for key in TASK_COLORS],
+        contrast=[{"k": f"{lo}-{hi}", "l": label} for lo, hi, label in CONTRAST_BUCKETS]
+        + [{"k": NONE_KEY, "l": NONE_LABEL}],
+        sharpness=SHARP_BANDS,
+        sharpness_range={"min": TASK_SHARPNESS_MIN, "max": TASK_SHARPNESS_MAX},
+        files=files_here(),
+    )
+
+
+@app.get("/api/tasks/photos")
+def api_tasks_photos():
+    try:
+        limit, offset = int(request.args.get("limit", 120)), int(request.args.get("offset", 0))
+        if not 1 <= limit <= 500 or not 0 <= offset < 2**63:
+            raise ValueError
+    except ValueError:
+        abort(400, description="Invalid Tasks page")
+    details = request.args.get("details") == "1"
+    order = photo_sort_order(request.args.get("sort"), request.args.get("dir", "desc"))
+    with closing(db()) as con, con:
+        con.execute("BEGIN")
+        predicate, params = tasks_filter(con=con)
+        total, = con.execute(f"SELECT COUNT(*) FROM visible_photos AS photos WHERE {predicate}", params).fetchone()
+        columns = selection_photo_columns(con) if details else timeline_columns()
+        rows = con.execute(
+            f"SELECT {columns} FROM visible_photos AS photos WHERE {predicate} "
+            f"ORDER BY {order} LIMIT ? OFFSET ?", [*params, limit, offset]).fetchall()
+        items = photo_records(con, rows, details=details)
+    next_offset = offset + len(items)
+    return jsonify(items=items, total=total, next=next_offset if next_offset < total else None)
 
 
 def timeline_seed(default=None):
@@ -1490,21 +1822,49 @@ def directory_data(rows):
         nodes.values(), key=lambda node: (node["path"].casefold(), node["path"]))}
 
 
+def selection_where(con, tasks):
+    if tasks:
+        predicate, params = tasks_filter(con=con)
+        return "WHERE " + predicate, params
+    return build_where(con=con)
+
+
 @app.get("/api/folders")
-def api_folders():
+@app.get("/api/tasks/folders", defaults={"tasks": True})
+def api_folders(tasks=False):
     """The folders the photos of the current selection live in."""
-    where, params = build_where()
-    limit = max(1, min(int(request.args.get("limit", 300)), 2000))
+    sorts = {"folder": "folder COLLATE NOCASE", "count": "n", "first": "first", "last": "last"}
+    column = sorts.get(request.args.get("sort"), "n")
+    direction = request.args.get("dir")
+    if direction not in ("asc", "desc"):
+        direction = "desc" if column == "n" else "asc"
+    limit = max(1, min(request.args.get("limit", 300, type=int), 2000))
     with closing(db()) as con, con:
+        con.execute("BEGIN")
+        where, params = selection_where(con, tasks)
         rows = con.execute(
-            f"SELECT folder, COUNT(*) AS n, MIN(taken), MAX(taken) FROM visible_photos AS photos"
-            f" {where} GROUP BY folder ORDER BY n DESC, folder LIMIT ?",
+            f"SELECT COALESCE(folder, '') AS folder, COUNT(*) AS n,"
+            f" MIN(NULLIF(taken, '')) AS first, MAX(NULLIF(taken, '')) AS last"
+            f" FROM visible_photos AS photos {where} GROUP BY COALESCE(folder, '')"
+            f" ORDER BY {column} {direction.upper()} NULLS LAST, folder LIMIT ?",
             params + [limit]).fetchall()
         total, = con.execute(
-            f"SELECT COUNT(DISTINCT folder) FROM visible_photos AS photos {where}", params).fetchone()
-    return jsonify({"total": total, "items": [
-        {"folder": r[0] or "", "n": r[1], "first": r[2], "last": r[3]}
-        for r in rows]})
+            f"SELECT COUNT(DISTINCT COALESCE(folder, '')) FROM visible_photos AS photos {where}",
+            params).fetchone()
+    return jsonify({"total": total, "items": [dict(row) for row in rows]})
+
+
+def selection_photo_columns(con):
+    return (
+        "id, path, filename, folder, taken, date_src, brand, camera, lens,"
+        " focal, focal35, iso, fnumber, shutter, exposure, width, height, size, ext, has_raw, mtime AS _thumb_mtime,"
+        f" lat, lon, rating, mark, comment, {TAG_COL},"
+        " (SELECT COUNT(*) FROM visible_photos AS d"
+        f"  WHERE {dup_key('d', con=con)} = {dup_key('photos', con=con)}) AS dup_n,"
+        " color, color_hex, color_share, color_center, color_center_hex,"
+        " color_center_share, brightness, contrast, chroma,"
+        f" clip_hi, clip_lo, {SHARP_COLS}"
+    )
 
 
 @app.get("/api/photos")
@@ -1512,16 +1872,12 @@ def api_folders():
 def api_photos(duplicate_of=None):
     if duplicate_of is not None and not 0 < duplicate_of < 2**63:
         abort(400, description="Invalid photo ID.")
-    # The order is taken only from this list: the value comes from the client and
-    # goes straight into SQL, so it cannot be substituted as it arrives.
     field = request.args.get("sort", "taken")
-    if field not in SORTS:
-        field = "taken"
     # when filtering by duplicates, sort by name by default so copies sit next to
     # each other and can be compared; an explicit choice still overrides this
     if request.args.get("dup") == "has duplicates" and "sort" not in request.args:
         field = "name"
-    order = "DESC" if request.args.get("dir") == "desc" else "ASC"
+    order = photo_sort_order(field, request.args.get("dir"))
     limit = min(int(request.args.get("limit", 120)), 500)
     offset = int(request.args.get("offset", 0))
     with closing(db()) as con, con:
@@ -1535,17 +1891,9 @@ def api_photos(duplicate_of=None):
             params.append(duplicate_of)
         total, = con.execute(f"SELECT COUNT(*) FROM visible_photos AS photos {where}", params).fetchone()
         rows = con.execute(
-            f"SELECT id, path, filename, folder, taken, date_src, brand, camera, lens,"
-            f" focal, focal35, iso, fnumber, shutter, exposure, width, height, size, ext, has_raw, mtime AS _thumb_mtime,"
-            f" lat, lon, rating, mark, comment, {TAG_COL},"
-            f" (SELECT COUNT(*) FROM visible_photos AS d"
-            f"  WHERE {dup_key('d', con=con)} = {dup_key('photos', con=con)}) AS dup_n,"
-            f" color, color_hex, color_share, color_center, color_center_hex,"
-            f" color_center_share, brightness, contrast, chroma,"
-            f" clip_hi, clip_lo, {SHARP_COLS}"
+            f"SELECT {selection_photo_columns(con)}"
             f" FROM visible_photos AS photos {where} "
-            f"ORDER BY {', '.join(c + ' ' + order for c in SORTS[field])},"
-            f" id LIMIT ? OFFSET ?",
+            f"ORDER BY {order} LIMIT ? OFFSET ?",
             params + [limit, offset]).fetchall()
         items = photo_records(con, rows)
     return jsonify({"total": total, "offset": offset,
@@ -1553,12 +1901,13 @@ def api_photos(duplicate_of=None):
 
 
 @app.get("/api/random")
-def api_random():
+@app.get("/api/tasks/random", defaults={"tasks": True})
+def api_random(tasks=False):
     """A few random photos from the current selection, for the preview strip."""
-    where, params = build_where()
     n = max(1, min(int(request.args.get("n", 10)), 30))
     with closing(db()) as con, con:
         con.execute("BEGIN")
+        where, params = selection_where(con, tasks)
         rows = con.execute(
             f"SELECT id, path, filename, folder, taken, date_src, brand, camera,"
             f" lens, focal, focal35, iso, fnumber, shutter, exposure, width, height,"
@@ -2093,7 +2442,8 @@ def api_export():
 
 
 @app.get("/api/export/paths")
-def api_export_paths():
+@app.get("/api/tasks/export/paths", defaults={"tasks": True})
+def api_export_paths(tasks=False):
     """The paths of the selected files, one per line, and nothing else.
 
     A list to hand to something that does move files about — copy the frames you
@@ -2114,14 +2464,31 @@ def api_export_paths():
     left bare when it is not, and left bare it would arrive as two columns.
     """
     import csv
-    where, params = build_where()
+    if tasks:
+        predicate, params = tasks_filter()
+        where = "WHERE " + predicate
+        include_raw = request.args.get("include_raw", "0")
+        if include_raw not in ("0", "1"):
+            abort(400, description="Invalid paired RAW option")
+    else:
+        where, params = build_where()
+        include_raw = "0"
+
+    if include_raw == "1":
+        paths = (
+            "WITH selected AS MATERIALIZED (SELECT path, has_raw, pair_stem, taken "
+            f"FROM visible_photos AS photos {where}) "
+            "SELECT path FROM selected UNION "
+            "SELECT raw.path FROM selected AS jpeg JOIN photos AS raw "
+            f"ON {raw_pairs.COMPANION_MATCH} WHERE raw.missing = 0 ORDER BY path"
+        )
+    else:
+        paths = f"SELECT path FROM visible_photos AS photos {where} ORDER BY path"
     with closing(db()) as con, con:
-        rows = con.execute(f"SELECT path FROM visible_photos AS photos {where} ORDER BY path",
-                           params).fetchall()
-    buf = io.StringIO()
-    w = csv.writer(buf)
-    w.writerow(["Path"])
-    w.writerows([[r["path"]] for r in rows])
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["Path"])
+        w.writerows(con.execute(paths, params))
     return Response("\ufeff" + buf.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition":
                              "attachment; filename=photo-paths.csv"})
@@ -2150,10 +2517,16 @@ def favicon():
 
 
 @app.get("/")
+@app.get("/index.html")
 def index():
     if not WEB_DIR:
         return Response(NO_UI.format(a=APP_DIR), mimetype="text/html", status=500)
-    return send_from_directory(WEB_DIR, "index.html")
+    return render_template("index.html")
+
+
+@app.get("/tasks.html")
+def tasks_page():
+    return redirect("/#tasks")
 
 
 @app.get("/<path:fn>")
@@ -2169,18 +2542,20 @@ def initialize_database(path):
 
 
 def main():
-    global DB_PATH, MIN_YEAR, LOOPBACK_ONLY
+    global DB_PATH, CACHE_DIR, MIN_YEAR, LOOPBACK_ONLY
     ap = argparse.ArgumentParser(description="Photo archive statistics")
     ap.add_argument("--db", default=DB_PATH)
+    ap.add_argument("--cache-dir", default=CACHE_DIR, help="folder for cached thumbnails")
     ap.add_argument("--port", type=int, default=5577)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--no-browser", action="store_true")
-    ap.add_argument("--version", action="version", version=f"photostats {VERSION}")
+    ap.add_argument("--version", action="version", version=f"PhotoArchiveMax {VERSION}")
     ap.add_argument("--min-year", type=int, default=MIN_YEAR,
                     help=f"earliest year shown on the timeline (default {MIN_YEAR})")
     args = ap.parse_args()
 
     DB_PATH = os.path.abspath(args.db)
+    CACHE_DIR = os.path.abspath(args.cache_dir)
     LOOPBACK_ONLY = is_loopback(args.host)
     MIN_YEAR = args.min_year
     if not os.path.exists(DB_PATH):
@@ -2195,7 +2570,7 @@ def main():
               ".\n         Put index.html into the web subfolder and restart.")
 
     url = f"http://{args.host}:{args.port}/"
-    print(f"Database: {DB_PATH}\nOpening {url}\nPress Ctrl+C here to stop.")
+    print(f"Database: {DB_PATH}\nThumbnail cache: {CACHE_DIR}\nOpening {url}\nPress Ctrl+C here to stop.")
     if not LOOPBACK_ONLY:
         print("WARNING: open to the local network, with no password. Anyone on it\n"
               "         can see every photo, its path and where it was taken, and\n"

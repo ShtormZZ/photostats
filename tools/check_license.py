@@ -1,4 +1,4 @@
-# photostats — statistics for a personal photo archive
+# PhotoArchiveMax — statistics for a personal photo archive
 # Copyright (C) 2026 Sergey Inyutin
 #
 # This program is free software: you can redistribute it and/or modify it under

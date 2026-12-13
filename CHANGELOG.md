@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.19.0] — 2026-12-13
+
+- **In-depth** builds heatmaps across 22 dimensions. Filter by multiple
+  years, camera brands, models and lenses. Each list shows choices that
+  match the other filters. Switch between grouped and exact exposure settings,
+  compare sharpness, ratings, photo counts and file sizes, and open a cell's
+  photos in Selection. Click a column heading to sort all rows in the browser.
+- The application is now called PhotoArchiveMax. On Windows, launch it with
+  `PhotoArchiveMax.bat`. Existing shortcuts to `photostats.bat` still work.
+- **Tasks** exports filtered file paths as CSV with an option to include paired
+  RAW files. **Selection** offers file, folder and photo views.
+- Launcher settings let you choose the database and thumbnail cache locations
+  and set the number of workers for image analysis.
+
 ## [1.18.1] — 2026-12-01
 
 - Timeline, Portfolio and Statistics show larger, uncropped hover previews with

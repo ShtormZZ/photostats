@@ -1,4 +1,4 @@
-# photostats — statistics for a personal photo archive
+# PhotoArchiveMax — statistics for a personal photo archive
 # Copyright (C) 2026 Sergey Inyutin
 # SPDX-License-Identifier: AGPL-3.0-only
 """RAW/JPEG visibility, scanner lifecycle and API consistency on temporary data."""
@@ -19,6 +19,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app
 import db_schema
+from launcher import App
 import raw_pairs
 import scan
 
@@ -28,7 +29,7 @@ DAY = "2020-01-02"
 
 class RawPairTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(prefix="photostats-raw-pairs-")
+        folder = tempfile.TemporaryDirectory(prefix="PhotoArchiveMax-raw-pairs-")
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         self.path = self.root / "photos.db"
@@ -282,6 +283,23 @@ class RawPairTests(unittest.TestCase):
         tasks = pool.map.call_args.args[1]
         self.assertEqual({task[0] for task in tasks}, {jpeg, solo})
         self.assertIsNone(self.con.execute("SELECT color FROM photos WHERE id=?", (raw,)).fetchone()[0])
+
+    def test_launcher_counts_only_visible_photos_pending_analysis(self):
+        jpeg, _ = self.pair()
+        solo = self.insert("alone.nef", color="red", brightness=0.5)
+        self.insert("missing.jpg", missing=1)
+        with self.con:
+            self.con.execute("UPDATE photos SET color='red', brightness=0.5, sharp_v=? WHERE id=?",
+                             (scan.SHARP_VERSION, jpeg))
+        window = App.__new__(App)
+        window.db_path = self.path
+        self.assertEqual(window.db_state(),
+                         {"total": 3, "image_total": 2, "no_images": 1, "no_sig": 3})
+
+        with self.con:
+            self.con.execute("UPDATE photos SET sharp_v=? WHERE id=?", (scan.SHARP_VERSION, solo))
+        self.assertEqual(window.db_state(),
+                         {"total": 3, "image_total": 2, "no_images": 0, "no_sig": 3})
 
     def test_links_change_immediately_with_catalogue_updates(self):
         jpeg, raw = self.pair()

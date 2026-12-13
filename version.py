@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# photostats — statistics for a personal photo archive
+# PhotoArchiveMax — statistics for a personal photo archive
 # Copyright (C) 2026 Sergey Inyutin
 #
 # This program is free software: you can redistribute it and/or modify it under
@@ -9,4 +9,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Single place where the version lives; scan.py and app.py both read it."""
 
-VERSION = "1.18.1"
+VERSION = "1.19.0"

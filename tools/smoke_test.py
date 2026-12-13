@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# photostats — statistics for a personal photo archive
+# PhotoArchiveMax — statistics for a personal photo archive
 # Copyright (C) 2026 Sergey Inyutin
 #
 # This program is free software: you can redistribute it and/or modify it under
@@ -745,6 +745,10 @@ def directory_checks(db, photos):
             " sharp_center, sharp_edge, sharp_v) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)",
             [(str(path), folder, path.name, 100 + i, color, light, center, edge)
              for i, (path, (folder, color, light, center, edge)) in enumerate(zip(paths, specs))])
+        sort_camera = "Folder sort fixture"
+        dates = ["2020-06-01", "2019-06-01", "2021-06-01", None, None, None, None, None]
+        con.executemany("UPDATE photos SET camera=?, taken=? WHERE path=?",
+                        [(sort_camera, taken, str(path)) for path, taken in zip(paths, dates)])
         con.commit()
         data = api("/api/directories")
         nodes = {item["path"]: item for item in data["items"]}
@@ -770,6 +774,21 @@ def directory_checks(db, photos):
               api("/api/photos", folder=nested)["total"] == 6)
         check("other filters still combine with a directory selection",
               api("/api/photos", folder=base, color="green")["total"] == 2)
+        undated = base + "-copy"
+        folder_orders = {
+            "folder": ([base, undated, nested], [nested, undated, base]),
+            "count": ([base, undated, nested], [nested, base, undated]),
+            "first": ([nested, base, undated], [base, nested, undated]),
+            "last": ([base, nested, undated], [nested, base, undated]),
+        }
+        for field, orders in folder_orders.items():
+            for direction, expected in zip(("asc", "desc"), orders):
+                result = api("/api/folders", camera=sort_camera, sort=field, dir=direction)
+                check(f"selection folders sort by {field} {direction}",
+                      [item["folder"] for item in result["items"]] == expected)
+        limited = api("/api/folders", camera=sort_camera, sort="first", limit=1)
+        check("folder sorting applies before the list limit",
+              limited["total"] == 3 and [item["folder"] for item in limited["items"]] == [nested])
         for root in roots:
             check("root directory can be selected: " + root["path"],
                   api("/api/photos", folder=root["path"])["total"] == root["n"])
@@ -786,7 +805,7 @@ def directory_checks(db, photos):
     sys.path.insert(0, ROOT)
     import app as web_app
     import scan
-    with tempfile.TemporaryDirectory(prefix="photostats-empty-tree-") as empty:
+    with tempfile.TemporaryDirectory(prefix="PhotoArchiveMax-empty-tree-") as empty:
         empty_db = os.path.join(empty, "empty.db")
         scan.open_db(empty_db).close()
         previous = web_app.DB_PATH
@@ -878,9 +897,9 @@ def timeline_checks(db, photos):
               [p["id"] for p in details["days"][0]["items"]] == [p["id"] for p in selected]
               and all("path" in p and "tags" in p and "sharp_center" in p
                       for p in details["days"][0]["items"]))
-        check("timeline only sends lightweight metadata until a card is opened",
-              all("path" not in p and "lat" not in p and "sharp_center" not in p
-                  and "camera" in p and "tags" in p and "comment" in p for p in selected))
+        check("timeline thumbnail metadata includes sharpness scores",
+              all({"camera", "tags", "comment", "sharp_center", "sharp_edge"} <= p.keys()
+                  and {"path", "lat", "lon", "brightness"}.isdisjoint(p) for p in selected))
 
         def all_photos(day, limit):
             items, offset = [], 0
@@ -979,10 +998,11 @@ def timeline_checks(db, photos):
 
 
 def main():
-    tmp = tempfile.mkdtemp(prefix="photostats-smoke-")
+    tmp = tempfile.mkdtemp(prefix="PhotoArchiveMax-smoke-")
     photos = os.path.join(tmp, "photos")
     os.makedirs(photos)
     db = os.path.join(tmp, "smoke.db")
+    cache = Path(tmp, "thumb cache")
     made = make_photos(photos)
     print(f"fixtures: {made} photos in {photos}")
 
@@ -1012,7 +1032,7 @@ def main():
     print("\nserver")
     server_log = tempfile.TemporaryFile(mode="w+b")
     srv = subprocess.Popen(
-        [sys.executable, os.path.join(ROOT, "app.py"), "--db", db,
+        [sys.executable, os.path.join(ROOT, "app.py"), "--db", db, "--cache-dir", str(cache),
          "--port", str(PORT), "--no-browser"],
         cwd=ROOT, stdout=server_log, stderr=subprocess.STDOUT)
     try:
@@ -1110,6 +1130,7 @@ def main():
                                     timeout=20) as r:
             thumb = r.read()
         check("thumbnails", r.status == 200 and thumb[:2] == b"\xff\xd8", f"{len(thumb)} bytes")
+        check("thumbnail stored in configured cache", any(cache.glob("*/*.jpg")))
 
         # Distinct URLs let us check that concurrent requests each produce one
         # timed line, including file responses and HTTP errors.

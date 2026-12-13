@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# photostats — statistics for a personal photo archive
+# PhotoArchiveMax — statistics for a personal photo archive
 # Copyright (C) 2026 Sergey Inyutin
 #
 # This program is free software: you can redistribute it and/or modify it under
@@ -44,6 +44,7 @@ import jobs
 import raw_pairs
 import rescan
 import tags
+from db_schema import NEEDS_COLOUR, NEEDS_SHARP, SHARP_VERSION
 
 try:
     from version import VERSION
@@ -737,12 +738,6 @@ ALGO_VERSION = 14
 # in columns of its own.
 EXIF_VERSION = 3
 
-# Sharpness is the third measure with a version of its own. It is kept per row
-# (`sharp_v`) rather than in `meta`, which does two things: a change here
-# re-measures sharpness alone and leaves colour as it is, and a photo that could
-# not be measured is still marked as tried, so it is not tried again on every run.
-SHARP_VERSION = 1
-
 # Measured on a grey copy whose long side is this many pixels — what a photo
 # looks like on a screen, not at 100%. A fixed size is what makes two cameras
 # comparable: at full size a 50 MP frame looks softer than a 12 MP one of the
@@ -1187,12 +1182,6 @@ class _NoJob:
 NO_JOB = _NoJob()
 
 
-# What still needs doing, per photo. Brightness is in the colour condition so
-# that databases built before the light metrics existed fill themselves in.
-NEEDS_COLOUR = "(color IS NULL OR brightness IS NULL)"
-NEEDS_SHARP = f"(sharp_v IS NULL OR sharp_v != {SHARP_VERSION})"
-
-
 def analyze_colors(con, exe, workers, reset=False, job=None):
     """Colour, light and sharpness, for the photos that do not have them yet:
     the pass can be interrupted and carried on by another run."""
@@ -1619,7 +1608,7 @@ def run_rescan(args):
 def main():
     ap = argparse.ArgumentParser(description="Scan a photo archive into a database")
     ap.add_argument("roots", nargs="*", help="folders with photos")
-    ap.add_argument("--version", action="version", version=f"photostats {VERSION}")
+    ap.add_argument("--version", action="version", version=f"PhotoArchiveMax {VERSION}")
     ap.add_argument("--db", default="photos.db", help="database file (default photos.db)")
     ap.add_argument("--full", action="store_true", help="re-read every file")
     ap.add_argument("--raw", action="store_true",
@@ -1628,6 +1617,9 @@ def main():
                     help="every format: JPEG, PNG, TIFF, HEIC, WebP and RAW")
     ap.add_argument("--ext", help="your own extension list instead of JPEG, e.g. heic,tif")
     ap.add_argument("--workers", type=int, default=4, help="parallel threads")
+    ap.add_argument("--image-workers", type=int, choices=range(1, 9),
+                    default=min(os.cpu_count() or 4, 8),
+                    help="parallel processes for image analysis (default: CPU count, up to 8)")
     ap.add_argument("--min-size", type=int, default=MIN_SIZE // 1024, dest="min_kb",
                     help=f"skip files smaller than this many KB "
                          f"(default {MIN_SIZE // 1024}; 0 keeps everything)")
@@ -1707,7 +1699,7 @@ def _run_scan(args):
             print(f"No database at {args.db}. Scan your folders first.")
             return
         with jobs.Job(args.db, "images") as job, closing(open_db(args.db)) as con:
-            analyze_colors(con, find_exiftool()[0], min(os.cpu_count() or 4, 8),
+            analyze_colors(con, find_exiftool()[0], args.image_workers,
                            reset=args.recolor, job=job)
             db_schema.maintain_statistics(con)
         print("\nDone. Now run:  python app.py")
@@ -1845,7 +1837,7 @@ def _update_exif(args, job, con):
     if args.colors:
         print()
         with job.child("images") as sub:
-            analyze_colors(con, exe, min(os.cpu_count() or 4, 8),
+            analyze_colors(con, exe, args.image_workers,
                            reset=args.recolor, job=sub)
 
     con.execute("INSERT OR REPLACE INTO meta VALUES ('scanned_at', ?)",

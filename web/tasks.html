@@ -1,0 +1,141 @@
+<!-- PhotoArchiveMax - Copyright (C) 2026 Sergey Inyutin. SPDX-License-Identifier: AGPL-3.0-only -->
+<main class="tasks" id="tasks" hidden>
+  <div class="tasks-toolbar">
+    <h1>Filters</h1>
+    <div class="task-load-status" id="taskLoadStatus" hidden>
+      <p class="load-error" id="taskError" role="status"></p>
+      <button class="tool" id="taskRetry" type="button">Retry</button>
+    </div>
+    <form id="taskFilters" class="task-filters" aria-label="Photo filters">
+      <details id="ratingFilter" class="task-filter">
+        <summary><span>Rating</span><span class="filter-selected" hidden></span></summary>
+        <div class="filter-options" id="ratingChoices" role="group" aria-label="Rating"></div>
+      </details>
+      <details id="tagsFilter" class="task-filter">
+        <summary><span>Tags</span><span class="filter-selected" hidden></span></summary>
+        <div class="filter-options">
+          <input type="search" id="tagSearch" placeholder="Search tags" aria-label="Search tags" autocomplete="off">
+          <div id="tagChoices" role="group" aria-label="Match any selected tag"></div>
+          <div id="tagStatus" class="filter-status" role="status"></div>
+        </div>
+      </details>
+      <div class="task-extra">
+        <div class="task-extra-type">
+          <label for="extraType">Filter</label>
+          <select id="extraType" autocomplete="off">
+            <option value="">No extra filter</option>
+            <option value="year">Year</option>
+            <option value="camera">Camera models</option>
+            <option value="lens">Lenses</option>
+            <option value="focal">Focal lengths</option>
+            <option value="aperture">Aperture</option>
+          </select>
+        </div>
+        <details id="extraFilter" class="task-filter" hidden>
+          <summary><span>Value</span><span class="filter-selected" hidden></span></summary>
+          <div class="filter-options">
+            <input type="search" id="extraSearch" placeholder="Search options" aria-label="Search filter options" autocomplete="off" maxlength="200">
+            <div id="extraChoices" role="group" aria-label="Choose one filter option"></div>
+            <div id="extraStatus" class="filter-status" role="status"></div>
+            <button class="tool" id="extraMore" type="button" hidden>More</button>
+          </div>
+        </details>
+      </div>
+      <details id="centreFilter" class="task-filter sharpness-filter" data-key="sharp_center">
+        <summary><span>Centre sharpness</span><span class="filter-selected" hidden></span></summary>
+        <div class="filter-options">
+          <label>From <output></output><input type="range" aria-label="Minimum centre sharpness"></label>
+          <label>To <output></output><input type="range" aria-label="Maximum centre sharpness"></label>
+        </div>
+      </details>
+      <details id="edgeFilter" class="task-filter sharpness-filter" data-key="sharp_edge">
+        <summary><span>Edge sharpness</span><span class="filter-selected" hidden></span></summary>
+        <div class="filter-options">
+          <label>From <output></output><input type="range" aria-label="Minimum edge sharpness"></label>
+          <label>To <output></output><input type="range" aria-label="Maximum edge sharpness"></label>
+        </div>
+      </details>
+      <details id="colorFilter" class="task-filter">
+        <summary><span>Colours</span><span class="filter-selected" hidden></span></summary>
+        <div class="filter-options" id="colorChoices" role="group" aria-label="Dominant colour"></div>
+      </details>
+      <details id="contrastFilter" class="task-filter">
+        <summary><span>Contrast</span><span class="filter-selected" hidden></span></summary>
+        <div class="filter-options" id="contrastChoices" role="group" aria-label="Contrast"></div>
+      </details>
+      <button class="chip" id="taskFolderFilter" type="button" hidden></button>
+      <button class="tool" id="resetFilters" type="button">Reset filters</button>
+    </form>
+  </div>
+
+  <section class="task-actions" aria-labelledby="taskActionsTitle">
+    <h2 id="taskActionsTitle">Tasks</h2>
+    <div class="task-action-row">
+      <label for="taskType">Task</label>
+      <select id="taskType"><option>Export file list</option></select>
+      <label class="raw-option"><input id="includeRaw" type="checkbox">Include paired RAW</label>
+      <a class="tool task-download" id="downloadPaths" download aria-disabled="true">Download CSV</a>
+    </div>
+    <p>Download the full paths of all matching photos for use in your operating system.</p>
+    <details class="task-help">
+      <summary>Copying and deleting files from the list</summary>
+      <p>Run these commands from the folder containing <code>photo-paths.csv</code> on a computer with access to its paths.</p>
+      <div class="task-examples">
+        <section aria-labelledby="windows-examples">
+          <h2 id="windows-examples">Windows · PowerShell</h2>
+          <h3>Copy files to D:\Keep</h3>
+          <p>Files with an existing name in the destination are skipped.</p>
+          <pre><code>$dest = 'D:\Keep'
+New-Item -ItemType Directory -Path $dest -Force | Out-Null
+Import-Csv -LiteralPath 'photo-paths.csv' -Encoding UTF8 |
+  ForEach-Object {
+    $target = Join-Path $dest ([IO.Path]::GetFileName($_.Path))
+    if (-not (Test-Path -LiteralPath $target)) {
+      Copy-Item -LiteralPath $_.Path -Destination $dest
+    }
+  }</code></pre>
+          <h3>Preview deletion</h3>
+          <p>After reviewing the paths, remove <code>-WhatIf</code> to delete the files.</p>
+          <pre><code>Import-Csv -LiteralPath 'photo-paths.csv' -Encoding UTF8 |
+  ForEach-Object { Remove-Item -LiteralPath $_.Path -WhatIf }</code></pre>
+        </section>
+        <section aria-labelledby="unix-examples">
+          <h2 id="unix-examples">Linux and macOS · Terminal with Python 3</h2>
+          <h3>Copy files to ~/Keep</h3>
+          <p>Files with an existing name in the destination are skipped.</p>
+          <pre><code>python3 - &lt;&lt;'PY'
+import csv
+from pathlib import Path
+from shutil import copyfileobj
+
+dest = Path.home() / 'Keep'
+dest.mkdir(exist_ok=True)
+with open('photo-paths.csv', encoding='utf-8-sig', newline='') as source:
+    for row in csv.DictReader(source):
+        path = Path(row['Path'])
+        try:
+            with path.open('rb') as photo, (dest / path.name).open('xb') as target:
+                copyfileobj(photo, target)
+        except FileExistsError:
+            print('Skipped existing:', path.name)
+PY</code></pre>
+          <h3>Preview deletion</h3>
+          <p>After reviewing the paths, set <code>delete = True</code> to delete the files.</p>
+          <pre><code>python3 - &lt;&lt;'PY'
+import csv
+from pathlib import Path
+
+delete = False
+with open('photo-paths.csv', encoding='utf-8-sig', newline='') as source:
+    for row in csv.DictReader(source):
+        path = Path(row['Path'])
+        if delete:
+            path.unlink()
+        else:
+            print(repr(str(path)))
+PY</code></pre>
+        </section>
+      </div>
+    </details>
+  </section>
+</main>

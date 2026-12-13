@@ -1,4 +1,4 @@
-# photostats — statistics for a personal photo archive
+# PhotoArchiveMax — statistics for a personal photo archive
 # Copyright (C) 2026 Sergey Inyutin
 # SPDX-License-Identifier: AGPL-3.0-only
 """Database regressions over disposable fixtures: python tools/test_database.py."""
@@ -39,7 +39,7 @@ def structure(con):
 
 class DatabaseTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="photostats-db-test-")
+        self.tmp = tempfile.TemporaryDirectory(prefix="PhotoArchiveMax-db-test-")
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "fixture.db"
 
@@ -633,6 +633,89 @@ with jobs.Job(sys.argv[1], "images"):
             self.assertNotEqual(different_years.json["yearRange"], local.json["yearRange"])
             invalid = client.get("/api/stats?day=bad&day=2020-01-01", headers={"If-None-Match": "*"})
             self.assertEqual(invalid.status_code, 400)
+
+    def test_geo_clusters_use_half_open_cells_on_both_axes(self):
+        cases = [
+            ("origin", 3, 1, [
+                [(-0.2, -0.2), (-0.1, -0.1)],
+                [(-0.1, 0), (-0.1, 0.1)],
+                [(0, -0.1), (0.1, -0.1)],
+                [(0.1, 0.1)],
+            ]),
+            ("negative degree", 3, 1, [
+                [(-1.000001, 12.2)],
+                [(-1, 12.2), (-0.999999, 12.2)],
+            ]),
+            ("positive fraction", 4, 0.4, [
+                [(1.199999, 12.2)],
+                [(1.2, 12.2), (1.200001, 12.2)],
+            ]),
+            ("negative fraction", 6, 0.08, [
+                [(-0.560001, -180)],
+                [(-0.56, -180), (-0.559999, -180)],
+            ]),
+            ("mixed latitude", 3, 1, [
+                [(0.25, 0.05)],
+                [(0.25, 1.2)],
+                [(-55.25, 0.05), (-55.25, 1.2), (-55.25, 1.76)],
+                [(-55.25, 1.77)],
+                [(55.25, 0.05), (55.25, 1.2), (55.25, 1.76)],
+                [(55.25, 1.77)],
+            ]),
+            ("polar longitude", 6, 0.08, [
+                [(90, -0.800001)],
+                [(90, -0.8), (90, -0.799999), (90, -0.000001)],
+                [(90, 0), (90, 0.799999)],
+                [(90, 0.8)],
+            ]),
+        ]
+        expected = {}
+        with closing(schema.open_database(self.path, maintenance=False)) as con, con:
+            for camera, _, _, clusters in cases:
+                boxes = expected[camera] = {}
+                for index, points in enumerate(clusters):
+                    latitudes, longitudes = zip(*points)
+                    box = (min(latitudes), min(longitudes), max(latitudes), max(longitudes))
+                    names = [f"{camera}-{index}-{i}.jpg" for i in range(len(points))]
+                    boxes[box] = names
+                    con.executemany(
+                        "INSERT INTO photos(path, filename, camera, lat, lon) VALUES (?, ?, ?, ?, ?)",
+                        [(name, name, camera, lat, lon) for name, (lat, lon) in zip(names, points)],
+                    )
+
+        with patch.object(app, "DB_PATH", self.path):
+            client = app.app.test_client()
+            for camera, level, cell, _ in cases:
+                with self.subTest(camera=camera, level=level):
+                    filters = {"camera": camera, "level": level}
+                    response = client.get("/api/geo", query_string=filters)
+                    self.assertEqual(response.status_code, 200)
+                    geo = response.json
+                    counts = {box: len(names) for box, names in expected[camera].items()}
+                    total = sum(counts.values())
+                    self.assertEqual((geo["level"], geo["cell"]), (level, cell))
+                    self.assertEqual((geo["total"], geo["shown"]), (total, total))
+                    self.assertEqual({tuple(c["box"]): c["n"] for c in geo["clusters"]}, counts)
+                    for cluster in geo["clusters"]:
+                        box = tuple(cluster["box"])
+                        photos = client.get("/api/photos", query_string={
+                            "camera": camera,
+                            "geo": ",".join(map(str, box)),
+                        })
+                        self.assertEqual(photos.status_code, 200)
+                        self.assertCountEqual([p["filename"] for p in photos.json["items"]], expected[camera][box])
+
+            response = client.get("/api/geo", query_string={"camera": "origin", "level": 3, "limit": 1})
+            self.assertEqual(response.status_code, 200)
+            limited = response.json
+            self.assertEqual([c["n"] for c in limited["clusters"]], [2])
+            self.assertEqual((limited["total"], limited["shown"]), (7, 2))
+
+            filters = {"camera": "mixed latitude", "level": 3}
+            before = client.get("/api/geo", query_string=filters)
+            selected = client.get("/api/geo", query_string={**filters, "geo": "55.25,0.05,55.25,1.76"})
+            self.assertEqual(selected.status_code, 200)
+            self.assertEqual(selected.json, before.json)
 
     def test_catalogue_caches_share_counts_and_refresh_directories(self):
         with closing(schema.open_database(self.path, maintenance=False)) as con, con:

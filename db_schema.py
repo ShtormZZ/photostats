@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# photostats — statistics for a personal photo archive
+# PhotoArchiveMax — statistics for a personal photo archive
 # Copyright (C) 2026 Sergey Inyutin
 #
 # This program is free software: you can redistribute it and/or modify it under
@@ -25,6 +25,12 @@ import raw_pairs
 
 BUSY_MS = 15000
 SCHEMA_VERSION = 7
+
+# Sharpness is versioned per row so it can be updated independently of colour.
+# A measurement attempt can leave the values empty and still record a version.
+SHARP_VERSION = 1
+NEEDS_COLOUR = "(color IS NULL OR brightness IS NULL)"
+NEEDS_SHARP = f"(sharp_v IS NULL OR sharp_v != {SHARP_VERSION})"
 
 
 PHOTOS_SQL = """CREATE TABLE IF NOT EXISTS photos (

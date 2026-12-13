@@ -1,4 +1,4 @@
-# photostats — statistics for a personal photo archive
+# PhotoArchiveMax — statistics for a personal photo archive
 # Copyright (C) 2026 Sergey Inyutin
 #
 # This program is free software: you can redistribute it and/or modify it under
@@ -122,8 +122,8 @@ def render(size):
 
 
 SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view}" \
-width="{w}" height="{w}" role="img" aria-label="photostats">
-  <title>photostats</title>
+width="{w}" height="{w}" role="img" aria-label="PhotoArchiveMax">
+  <title>PhotoArchiveMax</title>
 {tile}  <g fill="none" stroke="{paper}" stroke-width="{stroke}" \
 stroke-linecap="butt" stroke-linejoin="miter">
 {corners}
