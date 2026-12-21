@@ -1,17 +1,21 @@
-# PhotoArchiveMax
+# ![PhotoArchiveMax](docs/images/banner.jpg)
 
-Statistics for a personal photo archive. Point it at your folders, and it reads
-the EXIF of every photo into a small SQLite file, then shows you what is in
-there: when you shot, with what, at what settings, in what colours and where.
-Click any bar to see the photos behind it.
+**[Download](https://github.com/ShtormZZ/photostats/releases/latest)** · [Install and run](#install-and-run) · [Русская версия](README.ru.md)
 
-Everything runs on your own machine. Nothing is uploaded anywhere.
+**PhotoArchiveMax** turns your photo folders into interactive charts. See when
+you shoot most, which lenses you use and how your settings affect sharpness.
+Click a bar to see the photos behind it. The app reads EXIF into a local SQLite
+database and keeps your photos on your computer.
 
-*(Русская версия документации: [README.ru.md](README.ru.md))*
+[![Statistics with a monthly shooting history, time of day and matching photos](docs/images/statistics.png)](docs/images/statistics.png)
 
-<!-- Add a screenshot here: the interface is the selling point, and people
-     will not read this far without one. Note that a screenshot of your real
-     archive shows your file paths and, on the map, where you live. -->
+| Portfolio | Flow |
+|:---:|:---:|
+| [![Portfolio mosaic with larger tiles for highly rated photos](docs/images/portfolio.jpg)](docs/images/portfolio.jpg) | [![Full-screen photo stream with three layers moving at different speeds](docs/images/flow.gif)](docs/images/flow.gif) |
+| **XY plot** | **3D plot** |
+| [![Brightness versus sharpness, coloured by contrast, with a mean trend line](docs/images/xy-plot.png)](docs/images/xy-plot.png) | [![Rotatable scatter plot of brightness, sharpness and ISO](docs/images/3d-plot.png)](docs/images/3d-plot.png) |
+
+*The screenshots use AI-generated photos and simulated shooting data. Click any image to enlarge it.*
 
 ## Requirements
 
