@@ -2,14 +2,19 @@
 <main id="indepth" hidden>
   <div class="depth-heading">
     <h1>In-depth</h1>
+    <div id="depthModes" role="group" aria-label="Chart type" inert>
+      <button id="depthHeatmap" type="button" aria-pressed="true">Heatmap</button>
+      <button id="depthXY" type="button" aria-pressed="false">XY plot</button>
+      <button id="depth3D" type="button" aria-pressed="false">3D plot</button>
+    </div>
     <span id="depthScope">Whole archive</span>
     <span class="grow"></span>
     <button class="tool" id="depthClear" type="button" disabled
-            title="Clear year and equipment filters, keeping the heatmap settings">Clear</button>
+            title="Clear year and equipment filters, keeping the chart settings">Clear</button>
     <button class="tool" id="depthReset" type="button"
-            title="Reset all filters, axes and heatmap settings">Reset</button>
+            title="Reset all filters, axes and chart settings">Reset</button>
   </div>
-  <form id="depthFilters" autocomplete="off" aria-label="Heatmap filters"></form>
+  <form id="depthFilters" autocomplete="off" aria-label="In-depth filters"></form>
   <form id="depthControls" autocomplete="off">
     <div class="depth-field">
       <label for="depthX">X axis</label>
@@ -27,15 +32,140 @@
       <select id="depthValue"><option value="">Choose a measure</option></select>
     </div>
   </form>
+  <form id="depthXYControls" autocomplete="off" hidden>
+    <div class="depth-field">
+      <label for="depthXYX">X axis</label>
+      <label hidden><input type="checkbox" id="depthXYXLog"> Log scale</label>
+      <select id="depthXYX"></select>
+    </div>
+    <button id="depthXYSwap" type="button" class="tool" title="Swap axes" aria-label="Swap axes">⇄</button>
+    <div class="depth-field">
+      <label for="depthXYY">Y axis</label>
+      <label hidden><input type="checkbox" id="depthXYYLog"> Log scale</label>
+      <select id="depthXYY"></select>
+    </div>
+    <div class="depth-field">
+      <label for="depthXYZ">Z · Point colour</label>
+      <label hidden><input type="checkbox" id="depthXYZLog"> Log scale</label>
+      <select id="depthXYZ"><option value="">Off</option></select>
+    </div>
+    <div class="depth-field">
+      <label for="depthTrend">Trend</label>
+      <select id="depthTrend">
+        <option value="mean">Mean</option>
+        <option value="median">Median</option>
+        <option value="off">Off</option>
+      </select>
+    </div>
+    <div class="depth-field">
+      <label for="depthBins">X intervals</label>
+      <select id="depthBins">
+        <option>100</option><option selected>200</option><option>500</option>
+      </select>
+    </div>
+    <div class="depth-field">
+      <label for="depthMinXY">Min photos</label>
+      <input id="depthMinXY" type="number" min="1" step="1" value="10">
+    </div>
+  </form>
+  <form id="depth3DControls" autocomplete="off" hidden>
+    <div class="depth-field">
+      <label for="depth3DX">X axis</label>
+      <label hidden><input type="checkbox" id="depth3DXLog"> Log scale</label>
+      <select id="depth3DX"></select>
+    </div>
+    <div class="depth-field">
+      <label for="depth3DY">Y axis</label>
+      <label hidden><input type="checkbox" id="depth3DYLog"> Log scale</label>
+      <select id="depth3DY"></select>
+    </div>
+    <div class="depth-field">
+      <label for="depth3DZ">Z axis</label>
+      <label hidden><input type="checkbox" id="depth3DZLog" checked> Log scale</label>
+      <select id="depth3DZ"></select>
+    </div>
+    <div class="depth-field">
+      <label for="depth3DColour">Point colour</label>
+      <select id="depth3DColour">
+        <option value="z">Z axis</option>
+        <option value="color">Dominant colour</option>
+      </select>
+    </div>
+  </form>
   <div class="depth-info">
     <span id="depthStatus" role="status">Choose both axes and a value to build a heatmap.</span>
     <button type="button" class="tool" id="depthRetry" hidden>Retry</button>
     <div class="grow"></div>
+    <div id="depth3DTools" hidden>
+      <div role="group" aria-label="Look straight at a plane">
+        <button class="tool" id="depth3DXY" type="button" title="Front view">XY</button>
+        <button class="tool" id="depth3DXZ" type="button" title="Top view">XZ</button>
+        <button class="tool" id="depth3DYZ" type="button" title="Side view">YZ</button>
+      </div>
+      <div role="group" aria-label="3D zoom">
+        <button class="tool" id="depth3DOut" type="button" aria-label="Zoom out">−</button>
+        <span id="depth3DFactor"></span>
+        <button class="tool" id="depth3DIn" type="button" aria-label="Zoom in">+</button>
+      </div>
+      <button class="tool" type="button" id="depth3DReset">Reset view</button>
+    </div>
+    <div id="depthZRange" role="group" aria-label="Z colour limits" hidden>
+      <label>Z min <input id="depthZMin" type="number" step="any" form="depthXYControls"
+        aria-describedby="depthZError" title="Lower colour limit. Leave blank for automatic."></label>
+      <label>Z max <input id="depthZMax" type="number" step="any" form="depthXYControls"
+        aria-describedby="depthZError" title="Upper colour limit. Leave blank for automatic."></label>
+      <span id="depthZUnit"></span>
+      <button id="depthZAuto" type="button" class="tool" title="Restore automatic colour limits">Auto</button>
+      <span id="depthZError" role="status" hidden></span>
+    </div>
+    <div id="depthZoom" hidden>
+      <button id="depthSelectArea" type="button" class="tool" aria-pressed="false"
+              title="Drag a rectangle to open Selection. Shift-drag also works when zoomed.">Select area</button>
+      <div role="group" aria-label="X zoom">
+        <button id="depthXOut" type="button" aria-label="Zoom out X">−</button>
+        <span id="depthXFactor"></span>
+        <button id="depthXIn" type="button" aria-label="Zoom in X">+</button>
+      </div>
+      <div role="group" aria-label="Y zoom">
+        <button id="depthYOut" type="button" aria-label="Zoom out Y">−</button>
+        <span id="depthYFactor"></span>
+        <button id="depthYIn" type="button" aria-label="Zoom in Y">+</button>
+      </div>
+      <button id="depthFit" type="button" class="tool">Reset zoom</button>
+    </div>
     <label hidden id="depthLogLabel"><input type="checkbox" id="depthLog" autocomplete="off"> Log scale</label>
     <label hidden id="depthMinLabel">Minimum photos per cell
       <input id="depthMin" type="number" min="1" step="1" value="1" autocomplete="off">
     </label>
   </div>
+  <section id="depth3DPlot" aria-label="3D plot" hidden>
+    <canvas id="depth3DCanvas" role="img" tabindex="0" aria-describedby="depth3DHelp depthStatus depth3DLegend"></canvas>
+    <div class="depth-info">
+      <div id="depth3DLegend">
+        <strong id="depth3DName"></strong>
+        <span id="depth3DLow"></span><span id="depth3DRamp"></span><span id="depth3DHigh"></span>
+      </div>
+      <span class="grow"></span>
+      <span id="depth3DHelp">Drag or use arrow keys to rotate. Scroll to zoom. Shift-drag to pan. Hover or tap for values.</span>
+    </div>
+  </section>
+  <section id="depthPlot" aria-label="XY plot" hidden>
+    <div class="depth-plot-frame">
+      <canvas id="depthCanvas" role="img" aria-describedby="depthStatus depthTrendInfo depthZLegend depthZoomHelp"></canvas>
+      <div id="depthArea" hidden aria-hidden="true"></div>
+    </div>
+    <div class="depth-info">
+      <span id="depthPhotoKey" class="depth-point-key">Photos</span>
+      <div id="depthZLegend" hidden>
+        <strong id="depthZName"></strong>
+        <span id="depthZLow"></span><span id="depthZRamp"></span><span id="depthZHigh"></span>
+        <span id="depthZMissing"></span>
+      </div>
+      <span id="depthTrendInfo"></span>
+      <span class="grow"></span>
+      <span id="depthZoomHelp">Drag to select photos. Scroll over the plot or an axis to zoom.</span>
+    </div>
+  </section>
   <section id="depthResults" aria-label="Heatmap" hidden>
     <div class="depth-key">
       <div id="depthLegend"></div>

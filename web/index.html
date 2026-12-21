@@ -154,7 +154,7 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
 .timeline-bulk .warning{color:var(--safelight)}
 .timeline-bulk fieldset{border:0;padding:0;margin:0;min-width:0}
 .timeline-bulk label{display:block;margin:14px 0 7px;font-size:12px}
-.timeline-bulk .tag-entry{display:flex;gap:7px;margin:10px 0}
+.timeline-bulk .tag-entry{display:flex;align-items:center;gap:7px;margin:10px 0}
 .timeline-bulk input{width:100%;min-width:0;padding:7px;background:var(--frame);color:var(--paper);
   border:1px solid var(--line);border-radius:3px;font:inherit;font-size:12px}
 .timeline-bulk .suggestions{display:flex;flex-wrap:wrap;gap:6px;max-height:140px;overflow:auto}
@@ -218,6 +218,24 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
 .portfolio-loading{padding:10px;overflow:hidden;color:var(--muted);font-size:12px}
 .timeline-footer{padding:20px 0;min-height:68px;text-align:center;color:var(--muted);font-size:13px}
 #timelineRetry{margin-left:10px}
+.photo-timeline:not(.flow) .flow-option,.flow .timeline-help-timeline,
+.flow .timeline-option:has(#timelineOrder),.flow .timeline-option:has(#timelineShowSharpness),
+.flow .sharpness-help,.flow .timeline-sharpness,.flow .timeline-badge{display:none!important}
+.photo-timeline.flow{position:relative;padding:0}
+.flow .timeline-tools{padding-inline:14px}
+.flow .timeline-stage{margin:0;border:0;isolation:isolate;overflow:clip;
+  height:max(220px,calc(100dvh - var(--topbar,57px) - var(--timeline-tools,66px)))!important}
+.flow .timeline-photo{position:absolute;left:0;top:0;aspect-ratio:auto;border:1px solid #000;border-radius:0;
+  box-shadow:0 3px 14px #0006;will-change:transform}
+.flow .timeline-photo:focus-visible{outline:2px solid var(--safelight);outline-offset:-2px}
+.flow .portfolio-caption{max-height:calc(3 * 18px + 25px)}
+.flow .timeline-footer{position:absolute;bottom:12px;left:14px;background:#16151ad9;color:#fff;
+  border-radius:3px;padding:6px 10px;min-height:0;font:12px var(--data)}
+.flow .timeline-footer:has(#timelineStatus:empty):has(#timelineRetry[hidden]){display:none}
+html:has(body.flow-full){scrollbar-gutter:auto}
+body.flow-full .topbar,body.flow-full .flow .timeline-tools{display:none}
+body.flow-full .flow .timeline-stage{height:100dvh!important}
+#flowPlay{min-width:62px}
 
 /* ---------- active filters ---------- */
 .chips{display:flex;gap:8px;flex-wrap:wrap;padding:10px 20px;border-bottom:1px solid var(--line);
@@ -430,16 +448,20 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
    is not on a thumbnail in the strip the way the rating is: a rating is one
    click, a tag is typing, and a text field over a 120-pixel picture is a field
    nobody can aim at. */
-.tagctl{display:flex;flex-wrap:wrap;align-items:center;gap:5px;position:relative}
+.tagctl{display:flex;flex-wrap:wrap;align-items:center;gap:5px;position:relative;min-width:0}
 .tagctl .tg{display:inline-flex;align-items:center;gap:3px;background:var(--frame);
   border:1px solid var(--line);border-radius:10px;padding:1px 3px 1px 9px;
-  font-size:11.5px;color:var(--paper)}
-.tagctl .tg button{color:var(--muted);font-size:12px;line-height:1;padding:0 3px}
+  font-size:11.5px;color:var(--paper);max-width:100%;overflow-wrap:anywhere}
+.tagctl .tg button{flex:none;color:var(--muted);font-size:12px;line-height:1;padding:0 3px}
 .tagctl .tg button:hover{color:#D9534F}
 .tagctl input{background:var(--ground);border:1px solid var(--line);border-radius:10px;
   color:var(--paper);font:inherit;font-size:11.5px;padding:2px 9px;width:104px}
 .tagctl input:focus{border-color:var(--safelight);outline:none}
-.tagctl .full{font-size:11px;color:var(--muted)}
+.tagctl .tag-entry{display:inline-flex;align-items:center;gap:6px;max-width:100%}
+.tagctl .tag-entry input{min-width:0}
+.tag-count{font:11px var(--data);color:var(--muted);white-space:nowrap}
+.tag-count.full{color:var(--safelight)}
+.tagctl .tag-limit{font-size:11px;color:var(--muted)}
 .tagctl.busy{opacity:.5;pointer-events:none}
 /* The suggestions hang over whatever is below — in an expanded row that is the
    next photo, and a list that pushed the rows apart would move the control out
@@ -613,8 +635,28 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
         <select id="timelineView" autocomplete="off">
           <option value="timeline">Timeline</option>
           <option value="portfolio">Portfolio</option>
+          <option value="flow">Flow</option>
         </select></span>
         <button class="tool" type="button" id="timelineHelpToggle" aria-expanded="false" aria-controls="timelineHelp">Help</button>
+        <button class="tool flow-option" id="flowPlay" aria-keyshortcuts="Space">Pause</button>
+        <label class="timeline-option flow-option">Order
+          <select id="flowOrder" autocomplete="off">
+            <option value="time" selected>By time</option><option value="random">Random</option>
+          </select>
+        </label>
+        <label class="timeline-option flow-option">Speed
+          <select id="flowSpeed" autocomplete="off">
+            <option value=".25">0.25×</option><option value=".5">0.5×</option>
+            <option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
+          </select>
+        </label>
+        <label class="timeline-option flow-option">Density
+          <select id="flowDensity" autocomplete="off">
+            <option value="0.9">−10%</option><option value="1" selected>Default</option>
+            <option value="1.1">+10%</option><option value="1.2">+20%</option><option value="1.3">+30%</option>
+          </select>
+        </label>
+        <button class="tool flow-option" id="flowFullscreen" aria-keyshortcuts="f" title="Full screen (F) · Esc to leave">Full screen</button>
         <label class="timeline-option"><input id="timelineShowSharpness" type="checkbox" autocomplete="off">Show sharpness</label>
         <label class="timeline-option portfolio-option"><input id="portfolioShowBorders" type="checkbox" autocomplete="off">Show day borders</label>
         <label class="timeline-option portfolio-option"><input id="portfolioShowDates" type="checkbox" autocomplete="off">Show dates</label>
@@ -670,9 +712,14 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
     </div>
     <div class="timeline-tag-chips" id="timelineTagChips" aria-label="Selected Timeline tags"></div>
     <div class="timeline-help" id="timelineHelp" hidden>
-      <p>Timeline and Portfolio share filters independent of Statistics. Photos can match any selected tag. With all tags allowed, the archive includes photos without tags.
+      <p>Timeline views use filters independent of Statistics. Photos can match any selected tag. With all tags allowed, the archive includes photos without tags.
         Use <strong>Filter</strong> to choose one value, such as a year or camera model. Focal lengths use 35mm equivalents.</p>
-      <p><strong>Show sharpness</strong> shows the centre score above the edge score. Colours range from red for very soft to green for very sharp.</p>
+      <p class="sharpness-help"><strong>Show sharpness</strong> shows the centre score above the edge score. Colours range from red for very soft to green for very sharp.</p>
+      <p class="flow-option"><strong>By time</strong> loops from oldest to newest. <strong>Random</strong> shuffles the entire filtered selection
+        on each pass. Bad and 1–3 star photos drift behind unrated and four-star photos.
+        Five-star and 5+ photos move fastest in front. <strong>15 per day</strong> selects highlights before playback.
+        <strong>Density</strong> adjusts spacing and photo size to show about 10% fewer or up to 30% more photos at the same speed.
+        Press <strong>Space</strong> to pause, scroll to seek, click a photo to inspect it, or press <strong>F</strong> for full screen. Press Esc to exit.</p>
       <p class="timeline-help-timeline">Within each day, 5+ photos come first and bad photos come last. Each group follows capture order.
         <strong>15 per day</strong> limits each day after filtering. <strong>Show all</strong> expands that day's matching photos.
         <strong>Analyse day</strong> opens the whole day in Statistics.</p>
@@ -698,11 +745,12 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
       <label id="timelineBulkLabel" for="timelineBulkSearch">Tags to add</label>
       <div class="tagctl" id="timelineBulkSelected" aria-label="Tags to add"></div>
       <div class="tag-entry">
-        <input id="timelineBulkSearch" type="text" maxlength="24" autocomplete="off" placeholder="Search or create a tag">
+        <input id="timelineBulkSearch" type="text" maxlength="{{ tag_len }}" autocomplete="off" placeholder="Search or create a tag">
+        <span class="tag-count" id="timelineBulkCount" title="Tags selected to add"></span>
         <button class="tool" id="timelineBulkAdd" type="button">Add</button>
       </div>
       <div class="suggestions" id="timelineBulkSuggestions" aria-label="Suggested tags"></div>
-      <p id="timelineBulkHelp">Existing tags are kept. Up to 3 tags per photo; duplicates are ignored.</p>
+      <p id="timelineBulkHelp"></p>
     </fieldset>
     <p class="dialog-status" id="timelineBulkStatus" role="status" aria-live="polite"></p>
     <button class="tool" id="timelineBulkRetry" type="button" hidden>Try again</button>
@@ -809,8 +857,8 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
         <div class="card-note" id="tagNote"></div>
       </div>
       <div class="rows" id="tags"></div>
-      <div class="card-note" style="margin-top:9px">Up to three tags a photo,
-        letters and digits, added in an expanded row or in the photo card. Pick
+      <div class="card-note" style="margin-top:9px">Add up to {{ max_tags }} tags per photo in an expanded row or
+        in the photo card. Use letters, digits, underscores (_) and hyphens (-). Pick
         several here to see the photos carrying any of them. Tags live in this
         database only, never in the files.</div>
     </section>
@@ -1013,9 +1061,12 @@ html:has(#photoTimeline:not([hidden])){scrollbar-gutter:stable}
 <div class="toast" id="toast" role="status"></div>
 
 <script src="/photo-preview.js"></script>
+<script src="/timeline-flow.js"></script>
 <script src="/sharpness-range.js"></script>
 <script src="/selection.js"></script>
 <script src="/tasks.js"></script>
+<script src="/indepth-xy.js"></script>
+<script src="/indepth-3d.js"></script>
 <script src="/indepth.js"></script>
 <script>
 const NONE = "__none__";
@@ -1034,7 +1085,7 @@ const seen = {};
 const order = {};        // the order of a dimension's values — for picking a range
 
 function remember(param, items){
-  seen[param] = seen[param] || {};
+  seen[param] ??= Object.create(null);
   items.forEach(i => { seen[param][i.k] = i.l; });
   order[param] = items.map(i => i.k);
 }
@@ -1132,6 +1183,7 @@ function prunePhotos(){
     const live = new Set();
     const keep = items => items?.forEach(photo => live.add(photo.id));
     keep(listItems); keep(stripItems); keep(state.deck);
+    if (timelineFlow.random) timelineFlow.keepPhotos(keep);
     if (state.shown) live.add(state.shown.id);
     for (const photo of photoSaves.keys()) live.add(photo.id);
     for (const day of photoTimeline.days){
@@ -1149,7 +1201,14 @@ function prunePhotos(){
 const photoEditors = {mark:".rate", tags:".tagctl", comment:".notebox"};
 const photoNodes = (selector, id) => document.querySelectorAll(selector + '[data-pid="' + id + '"]');
 const photoIsSaving = (photo, field) => !!photoSaves.get(photo)?.has(field) ||
-  field === "tags" && bulkTagSave?.day === photoDay(photo);
+  field === "tags" && (bulkTagSave?.all || bulkTagSave?.day === photoDay(photo));
+
+function syncBulkTagEditors(){
+  document.querySelectorAll(".tagctl[data-pid]").forEach(el => {
+    const photo = photos.get(Number(el.dataset.pid));
+    if (photo) syncPhotoEditor(el, photo, "tags");
+  });
+}
 
 function syncPhotoEditor(el, photo, field){
   const saving = photoIsSaving(photo, field);
@@ -2042,14 +2101,16 @@ function refreshRating(it){
 }
 
 /* ---------- tags ----------
-   Up to three words a photo, letters and digits, lower case. The server decides
-   all three: what is checked here only catches a slip before it becomes a
-   request, and says so in the same words the server would. */
-const TAG_MAX = 3;
-const TAG_LEN = 24;
-const TAG_OK = /^[\p{L}\p{N}]+$/u;
-const TAG_RULE = "A tag is letters and digits only, no more than " + TAG_LEN +
-                 " characters";
+   The photo editor, Timeline and Tasks share this check. The server
+   validates and normalizes every tag before saving it. */
+const TAG_MAX = {{ max_tags | tojson }};
+const TAG_LEN = {{ tag_len | tojson }};
+const TAG_RULE = "Use up to " + TAG_LEN + " letters, digits, underscores (_) or hyphens (-) per tag.";
+
+function tagError(tag){
+  if (tag === NONE) return "“" + NONE + "” is reserved for photos without tags.";
+  return /^[\p{L}\p{N}_-]+$/u.test(tag) && [...tag].length <= TAG_LEN ? "" : TAG_RULE;
+}
 
 
 /* Near enough to the folding the server does to judge what was typed. NFC
@@ -2114,11 +2175,16 @@ function tagControl(it){
     box.appendChild(chip);
   });
 
+  const count = document.createElement("span");
+  count.className = "tag-count";
+  count.textContent = list.length + "/" + TAG_MAX;
+  count.title = "Tags on this photo";
   if (list.length >= TAG_MAX){
+    count.classList.add("full");
     const f = document.createElement("span");
-    f.className = "full";
-    f.textContent = TAG_MAX + " is the limit — remove one to add another";
-    box.appendChild(f);
+    f.className = "tag-limit";
+    f.textContent = "Remove a tag to add another";
+    box.append(count, f);
     syncPhotoEditor(box, it, "tags");
     return box;
   }
@@ -2130,7 +2196,10 @@ function tagControl(it){
   inp.title = TAG_RULE;
   const sug = document.createElement("div");
   sug.className = "tagsug";
-  box.append(inp, sug);
+  const entry = document.createElement("span");
+  entry.className = "tag-entry";
+  entry.append(inp, count);
+  box.append(entry, sug);
   wireSuggest(it, list, inp, sug);
   syncPhotoEditor(box, it, "tags");
   return box;
@@ -2150,7 +2219,8 @@ function wireSuggest(it, list, inp, sug){
     if (photoIsSaving(it, "tags")) return;
     const t = tagClean(raw);
     if (!t) return;
-    if (!TAG_OK.test(t) || t.length > TAG_LEN){ toast(TAG_RULE + "."); return; }
+    const error = tagError(t);
+    if (error){ toast(error); return; }
     const current = tagsOf(it);
     if (current.includes(t)){ inp.value = ""; close(); return; }
     saveTags(it, current.concat(t));
@@ -2173,9 +2243,7 @@ function wireSuggest(it, list, inp, sug){
     if (typed && !items.some(t => t.tag === typed)){
       const h = document.createElement("div");
       h.className = "hint";
-      h.textContent = TAG_OK.test(typed) && typed.length <= TAG_LEN
-        ? "Enter adds “" + typed + "” — a new tag"
-        : TAG_RULE;
+      h.textContent = tagError(typed) || "Enter adds “" + typed + "” — a new tag";
       sug.appendChild(h);
     }
     sug.classList.toggle("on", !!sug.childNodes.length);
@@ -2248,11 +2316,7 @@ function saveTags(it, next){
 }
 
 function refreshTags(it){
-  const text = tagsOf(it).join(" ");
-  photoNodes(".c-tags", it.id).forEach(el => {
-    el.textContent = text;
-    el.title = text;
-  });
+  photoNodes(".c-tags", it.id).forEach(el => renderRowTags(el, it));
   photoNodes(".tagctl", it.id).forEach(old => {
     // A control is replaced whole, so the one being typed in has to be handed
     // its focus back — otherwise adding a tag drops you out of the field and
@@ -2472,10 +2536,10 @@ const statisticsThumbsNear = new IntersectionObserver(entries => {
   schedulePump();
 }, {rootMargin:"700px 0px 900px"});
 
-function queueThumb(el, photo, size, {virtualized = false, valid, loaded} = {}){
+function queueThumb(el, photo, size, {virtualized = false, valid, loaded, failed} = {}){
   unqueueThumb(el);
   cancelThumb(el);
-  const job = {el, size, url:thumbnailURL(photo, size), valid, loaded, virtualized,
+  const job = {el, size, url:thumbnailURL(photo, size), valid, loaded, failed, virtualized,
     queuedAt:performance.now(), order:++thumbOrder, near:virtualized,
     queue:null, previous:null, next:null};
   el.dataset.thumbPid = photo.id;
@@ -2520,10 +2584,10 @@ function refreshPhotoThumbnails(photo){
   if (photoHover.current?.photo.id === photo.id) photoHover.hide();
   let refreshWindow = false;
   for (const el of document.querySelectorAll(`[data-thumb-pid="${photo.id}"]`)){
-    const {size, virtualized, valid, loaded} = el.thumbJob;
+    const {size, virtualized, valid, loaded, failed} = el.thumbJob;
     el.querySelector(".thumb-image")?.remove();
     el.classList.remove("in");
-    queueThumb(el, photo, size, {virtualized, valid, loaded});
+    queueThumb(el, photo, size, {virtualized, valid, loaded, failed});
     if (virtualized) refreshWindow = true;
   }
   if (refreshWindow) schedulePhotoTimeline();
@@ -2673,7 +2737,9 @@ function finishThumb(load, ok){
   activeThumbs.delete(el);
   if (prefetch) thumbPrefetching = false;
   schedulePump();
-  if (ok && el.isConnected && el.thumbJob === job && (!valid || valid())) paintThumb(job, image);
+  if (ok === null || !el.isConnected || el.thumbJob !== job || (valid && !valid())) return;
+  if (ok) paintThumb(job, image);
+  else job.failed?.();
 }
 
 function finishScrollThumbCancels(){
@@ -2695,7 +2761,7 @@ function cancelThumb(el){
     scrollCanceledImages.push(image);
     if (!thumbCancelTimer) thumbCancelTimer = setTimeout(finishScrollThumbCancels, 16);
   } else image.removeAttribute("src");
-  finishThumb(load, false);
+  finishThumb(load, null);
   return true;
 }
 
@@ -2958,6 +3024,7 @@ function closeDetail(){
   $("veil").classList.remove("on", "full");
   $("detail").innerHTML = "";
   $("detail").ondblclick = null;
+  if (photoTimeline.view === "flow") timelineFlow.wake();
   prunePhotos();
 }
 $("veil").onclick = e => { if (e.target === $("veil")) closeDetail(); };
@@ -2966,6 +3033,8 @@ $("veil").onclick = e => { if (e.target === $("veil")) closeDetail(); };
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape") return;
   if (photoHover.current){ photoHover.hide(); return; }
+  if (!state.shown && document.body.classList.contains("flow-full") && !document.fullscreenElement)
+    return timelineFlow.fullscreen();
   if (full()) toggleFull(state.shown); else closeDetail();
 });
 /* Arrows flip through the selection while a photo is open — the whole-window
@@ -3135,6 +3204,7 @@ $("portfolioShowDates").checked = photoTimeline.showDates;
 $("portfolioShowBigPics").checked = photoTimeline.showBigPics;
 $("timelineFilter").value = photoTimeline.extraType;
 const timelineOptions = {epoch:0, items:[], next:null, loading:false};
+const timelineFlow = createTimelineFlow();
 
 function timelineParams(extra = {}){
   const t = photoTimeline;
@@ -3176,6 +3246,10 @@ function drawTimelineBulk(){
   $("timelineBulkOK").textContent = b.busy ? (removing ? "Removing…" : "Adding…") : "OK";
   $("timelineBulkAdd").disabled = b.selected.length >= TAG_MAX || !$("timelineBulkSearch").value.trim();
   $("timelineBulkSearch").disabled = !removing && b.selected.length >= TAG_MAX;
+  const count = $("timelineBulkCount");
+  count.hidden = removing;
+  count.textContent = b.selected.length + "/" + TAG_MAX;
+  count.classList.toggle("full", b.selected.length >= TAG_MAX);
   $("timelineBulkScope").textContent = preview ? nf(preview.matched) + " of " + nf(preview.total) +
     " photos in this day match the current filters." + (b.limited && preview.matched > b.visible
       ? " Includes " + nf(preview.matched - b.visible) + " photos hidden by the " + b.limitLabel + "." : "") : "Checking photos…";
@@ -3193,7 +3267,7 @@ function timelineBulkStatus(preview){
     if (!timelineBulk.selected.length) return "Choose one or more tags to remove.";
     return nf(preview.changed) + " photos will have the selected tags removed. Other tags are kept.";
   }
-  return preview.conflicts ? "Adding these tags would exceed 3 tags on " + nf(preview.conflicts) +
+  return preview.conflicts ? "Adding these tags would exceed " + TAG_MAX + " tags on " + nf(preview.conflicts) +
     " photos. No photos will be changed. Choose fewer tags."
     : !preview.matched ? "No photos match these filters."
     : !timelineBulk.selected.length ? "Choose at least one tag."
@@ -3276,9 +3350,8 @@ function drawTimelineRemovalTags(){
 function addTimelineBulkTag(raw){
   const b = timelineBulk, tag = tagClean(raw);
   if (b.busy || b.mode === "remove" || b.selected.length >= TAG_MAX) return;
-  if (!tag || !TAG_OK.test(tag) || [...tag].length > TAG_LEN){
-    $("timelineBulkStatus").textContent = TAG_RULE; return;
-  }
+  const error = tagError(tag);
+  if (error){ $("timelineBulkStatus").textContent = error; return; }
   if (!b.selected.includes(tag)) b.selected.push(tag);
   $("timelineBulkSearch").value = "";
   previewTimelineBulk(); suggestTimelineBulk();
@@ -3300,7 +3373,7 @@ function openTimelineBulk(day, mode = "add"){
   $("timelineBulkSearch").placeholder = removing ? "Search this day's tags" : "Search or create a tag";
   $("timelineBulkAdd").hidden = removing;
   $("timelineBulkHelp").textContent = removing ? "Only selected tags are removed from matching photos. Other tags are kept."
-    : "Existing tags are kept. Up to 3 tags per photo; duplicates are ignored.";
+    : "Up to " + TAG_MAX + " tags per photo. Existing tags are kept and duplicates are ignored.";
   $("timelineBulkSearch").value = "";
   $("timelineBulk").showModal();
   previewTimelineBulk(); suggestTimelineBulk();
@@ -3323,6 +3396,10 @@ $("timelineBulkForm").onsubmit = async event => {
   event.preventDefault();
   const b = timelineBulk;
   if ($("timelineBulkOK").disabled) return;
+  if (bulkTagSave){
+    $("timelineBulkStatus").textContent = "Tags are still being saved. Try again shortly.";
+    return;
+  }
   for (const [photo, fields] of photoSaves){
     if (fields.has("tags") && photoDay(photo) === b.day){
       $("timelineBulkStatus").textContent = "Tags are still being saved for this day. Try again shortly.";
@@ -3349,11 +3426,7 @@ $("timelineBulkForm").onsubmit = async event => {
     return data;
   });
   bulkTagSave = {day:b.day, task};
-  const syncTags = () => document.querySelectorAll(".tagctl[data-pid]").forEach(el => {
-    const photo = photos.get(Number(el.dataset.pid));
-    if (photo && photoDay(photo) === b.day) syncPhotoEditor(el, photo, "tags");
-  });
-  syncTags();
+  syncBulkTagEditors();
   let applied = false;
   try {
     const data = await task;
@@ -3378,7 +3451,7 @@ $("timelineBulkForm").onsubmit = async event => {
     }
     $("timelineBulkRetry").hidden = !!b.preview;
   } finally {
-    bulkTagSave = null; syncTags();
+    bulkTagSave = null; syncBulkTagEditors();
     b.busy = false; drawTimelineBulk();
   }
   if (applied){
@@ -3501,7 +3574,8 @@ document.addEventListener("click", event => {
 drawTimelineExtraSelection();
 
 function timelineURL(extra = {}){
-  return "/api/timeline/photos?" + timelineParams({dir:photoTimeline.order, limit:8, ...extra});
+  const dir = photoTimeline.view === "flow" ? "asc" : photoTimeline.order;
+  return "/api/timeline/photos?" + timelineParams({dir, limit:8, ...extra});
 }
 
 function timelineDayURL(day, extra = {}){
@@ -3545,6 +3619,10 @@ const portfolioTileSizes = {
 
 function portfolioTileSize(it, ratio){
   if (!portfolioFeatured(it)) return portfolioTileSizes.ordinary;
+  return portfolioPhotoShape(it, ratio);
+}
+
+function portfolioPhotoShape(it, ratio){
   if (it.sharp_center_l === "very sharp" && ["soft", "very soft"].includes(it.sharp_edge_l))
     return portfolioTileSizes.square;
   ratio ??= photoTimeline.sourceRatios.get(it.id) ?? (it.width > 0 && it.height > 0 ? it.width / it.height : 1);
@@ -4572,6 +4650,7 @@ function portfolioThumbnailAnchor(){
 
 function layoutPhotoTimeline(preserve = true, position = null){
   if (state.page !== "timeline") return;
+  if (photoTimeline.view === "flow") return timelineFlow.wake();
   const t = photoTimeline, stage = $("timelineStage");
   const previous = preserve && (position || timelinePosition());
   const top = stage.getBoundingClientRect().top + window.scrollY;
@@ -4700,13 +4779,14 @@ function updateTimelineDayControls(day){
 
 function updatePhotoTileInfo(button, it){
   const caption = button.querySelector(".portfolio-caption");
-  const compact = caption && !photoTimeline.showBigPics;
-  const featured = caption && portfolioFeatured(it);
+  const flow = caption && photoTimeline.view === "flow";
+  const compact = caption && !flow && !photoTimeline.showBigPics;
+  const featured = caption && (flow || portfolioFeatured(it));
   const badge = button.querySelector(".timeline-badge"), rating = !caption || compact ? effRating(it) : null;
   badge.textContent = ratingBadgeText(rating);
   badge.hidden = !rating;
   const info = button.dataset.photoTooltip = photoHoverText(it, !compact);
-  button.title = featured ? info : "";
+  button.title = featured && !flow ? info : "";
   const ratingLabel = compact && rating
     ? "\nRating: " + (rating === "great" ? "5+" : rating === "bad" ? "Bad" : rating + "/5") : "";
   button.setAttribute("aria-label", info + ratingLabel);
@@ -5111,6 +5191,7 @@ function loadAllTimelineDay(day){
 
 function renderPhotoTimeline(){
   if (state.page !== "timeline") return;
+  if (photoTimeline.view === "flow") return timelineFlow.wake();
   if (photoTimeline.view === "portfolio") return renderPortfolioStream();
   const t = photoTimeline, stage = $("timelineStage");
   const thumbWindow = startTimelineThumbWindow();
@@ -5167,11 +5248,13 @@ new ResizeObserver(() => {
   if (state.page === "timeline"){
     measureTop();
     document.documentElement.style.setProperty("--timeline-tools", $("timelineTools").offsetHeight + "px");
+    if (photoTimeline.view === "flow") timelineFlow.wake();
   }
 }).observe($("timelineTools"));
 
 function timelineStatus(){
   const t = photoTimeline;
+  if (t.view === "flow") return timelineFlow.status();
   $("timelineRefresh").disabled = t.loading;
   $("timelineStage").setAttribute("aria-busy", String(t.loading));
   $("timelineRetry").hidden = !t.error;
@@ -5185,6 +5268,7 @@ function timelineStatus(){
 function loadTimelineDays(){
   const t = photoTimeline;
   if (t.loading || t.ended) return;
+  if (timelineFlow.random) return timelineFlow.loadRandom();
   const epoch = t.epoch;
   t.loading = true; t.error = false; t.started = true; timelineStatus();
   const extra = t.next ? {cursor:t.next} : {};
@@ -5215,6 +5299,8 @@ function loadTimelineDays(){
 
 function resetPhotoTimeline(reshuffle = true){
   const t = photoTimeline, stage = $("timelineStage");
+  timelineFlow.reset();
+  t.tagsChanged = false;
   closeTimelineBulk();
   closeDetail();
   t.epoch++; t.days = []; t.dayIndices.clear(); t.offsets = [0]; t.mounted.clear(); t.dirty.clear(); t.updating.clear();
@@ -5235,7 +5321,7 @@ function resetPhotoTimeline(reshuffle = true){
   loadTimelineDays();
 }
 $("timelineRefresh").onclick = () => resetPhotoTimeline();
-$("timelineRetry").onclick = loadTimelineDays;
+$("timelineRetry").onclick = () => photoTimeline.view === "flow" ? timelineFlow.retry() : loadTimelineDays();
 $("timelineHelpToggle").onclick = event => {
   const help = $("timelineHelp");
   help.hidden = !help.hidden;
@@ -5254,7 +5340,12 @@ $("portfolioShowBigPics").onchange = event => {
   layoutPhotoTimeline(true, portfolioThumbnailAnchor());
 };
 $("timelineView").onchange = () => {
-  const t = photoTimeline, position = timelinePosition();
+  const t = photoTimeline, next = $("timelineView").value;
+  if (t.view === "flow" || next === "flow"){
+    timelineFlow.switchView(next);
+    return resetPhotoTimeline(false);
+  }
+  const position = timelinePosition();
   closeDetail(); closeTimelineBulk();
   clearTimeout(t.resizeTimer); t.resizeTimer = 0;
   cancelAnimationFrame(t.layoutFrame); t.layoutFrame = 0;
@@ -5331,13 +5422,14 @@ function refreshTimelineDay(value){
     if (!Array.isArray(data.days)) throw new Error("Invalid timeline response");
     const index = t.dayIndices.get(value);
     if (index === undefined) return;
-    const position = timelinePosition();
+    const position = t.view === "flow" ? null : timelinePosition();
     const row = t.mounted.get(value);
     if (row){ removeThumbTree(row); t.mounted.delete(value); }
     if (data.days.length){
       Object.assign(day, prepareTimelineDay(data.days[0], day.expanded, version), {serial, refreshing:false});
       invalidatePortfolioDay(index);
     } else removeTimelineDay(index);
+    if (t.view === "flow") timelineFlow.rebuild();
     prunePhotos();
     t.dirty.delete(value);
     layoutPhotoTimeline(true, position); timelineStatus();
@@ -5388,6 +5480,13 @@ function matchesTimelinePhoto(it){
 
 function refreshTimelinePhoto(it){
   const t = photoTimeline, value = photoDay(it);
+  if (timelineFlow.random){
+    // Let the editor finish before replacing the shuffled selection.
+    t.tagsChanged = true;
+    if (state.shown === it && !matchesTimelinePhoto(it)) closeDetail();
+    timelineFlow.wake();
+    return;
+  }
   const day = t.days[t.dayIndices.get(value)];
   if (!day) return;
   day.details = null;
@@ -5410,6 +5509,7 @@ function showPage(){
   if (state.page === "statistics" && page !== "statistics") clearTimeout(geoLevelTimer);
   if (state.page === "indepth" && page !== "indepth") indepthPage.leave();
   if (state.page === "timeline" && page !== "timeline"){
+    if (photoTimeline.view === "flow") timelineFlow.leave();
     photoTimeline.scrollY = window.scrollY;
     clearTimeout(photoTimeline.resizeTimer); photoTimeline.resizeTimer = 0;
     cancelAnimationFrame(photoTimeline.layoutFrame); photoTimeline.layoutFrame = 0;
@@ -5453,7 +5553,9 @@ function showPage(){
     window.scrollTo(0, photoTimeline.scrollY);
     thumbScrollPosition = scrollY;
     thumbScrollDirection = 1;
-    if (!photoTimeline.started) loadTimelineDays(); else layoutPhotoTimeline(false);
+    if (photoTimeline.tagsChanged) resetPhotoTimeline(false);
+    else if (!photoTimeline.started) loadTimelineDays();
+    else layoutPhotoTimeline(false);
     photoTimeline.dirty.forEach(refreshTimelineDay);
   } else if (indepth){
     window.scrollTo(0, 0);

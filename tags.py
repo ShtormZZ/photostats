@@ -22,16 +22,13 @@ import unicodedata
 
 import db_schema
 
-# Three is the whole point of the limit: a photo with a dozen tags is a photo
-# nobody will ever find again, and three fit on one line everywhere they are
-# shown — in a list row, over a thumbnail and in the card.
-MAX_TAGS = 3
-MAX_LEN = 24              # longer than this and the chips wrap the layout apart
+# Shared by the API and the rendered photo and bulk editors.
+MAX_TAGS = 5
+MAX_LEN = 24
 
-# Letters and digits of any alphabet, and nothing else — no spaces, no hyphens,
-# no punctuation. `\w` would let the underscore through, so it is excluded by
-# hand rather than by listing every alphabet that is allowed in.
-VALID = re.compile(r"\A[^\W_]+\Z", re.UNICODE)
+# Unicode letters and numbers, underscore and ASCII hyphen.
+VALID = re.compile(r"\A[\w-]+\Z")
+UNTAGGED_KEY = "__none__"  # Reserved by the Statistics filter for untagged photos.
 
 # The shared schema installs photo_tags and its delete trigger before either
 # program writes photos. Tag normalisation stays independent of storage.
@@ -53,7 +50,7 @@ def normalize(raw):
     composing them one tag would quietly become two.
     """
     s = unicodedata.normalize("NFC", (raw or "").strip().casefold())
-    if not s or len(s) > MAX_LEN or not VALID.match(s):
+    if not s or s == UNTAGGED_KEY or len(s) > MAX_LEN or not VALID.match(s):
         return None
     return s
 
@@ -62,9 +59,7 @@ def prefix(raw):
     """What the suggestion list searches for.
 
     The same folding as a tag, but characters a tag may not hold are dropped
-    instead of refusing the lot: the list has to keep up while a word is being
-    typed, not go blank because a hyphen was hit by mistake. It also means no
-    `%` or `_` can reach the LIKE the suggestions are found with.
+    so suggestions still work while the user is typing.
     """
     s = unicodedata.normalize("NFC", (raw or "").strip().casefold())
     return "".join(c for c in s if VALID.match(c))[:MAX_LEN]
@@ -72,5 +67,5 @@ def prefix(raw):
 
 def rule_text():
     """How the rule is worded for whoever typed something that is not a tag."""
-    return (f"A tag is letters and digits only, no more than {MAX_LEN} characters"
-            f"; up to {MAX_TAGS} per photo")
+    return (f"Use up to {MAX_LEN} letters, digits, underscores (_) or hyphens (-) per tag. "
+            f"Choose up to {MAX_TAGS} tags per photo. “{UNTAGGED_KEY}” is reserved")

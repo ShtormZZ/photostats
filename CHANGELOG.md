@@ -6,6 +6,31 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.20.0] — 2026-12-21
+
+- Timeline adds **Flow**, a looping photo stream with three depth layers
+  based on ratings, chronological or random playback, adjustable speed and
+  density, and full-screen viewing.
+- In-depth adds a rotatable 3D scatter plot with zoom, panning and XY, XZ
+  and YZ views. Colour points by the Z coordinate or each photo's dominant
+  colour. Hover or tap a point to inspect its three values.
+- In-depth adds an XY plot for 11 image and exposure measurements. Compare
+  photos with a mean or median trend, colour points by a third measurement,
+  time of day or capture date and time, or show each photo's dominant shade.
+  Set colour limits to keep outliers from compressing the scale.
+  Zoom either axis independently and pan across
+  the plot. Drag a rectangle to open the corresponding photos in Selection
+  or export their paths.
+- Tasks can filter untagged photos, dominant and centre colours, and focus.
+  A separate time filter works alongside camera and exposure settings,
+  including ISO, shutter speed and actual or 35 mm equivalent focal length.
+- Tasks can add or remove a tag across all matching photos, including those
+  on pages you haven't opened. Undo reverses the last bulk change in the
+  current browser session.
+- Tags now accept underscores and hyphens. Tag searches match both characters literally.
+- Each photo can have up to five tags. Editors show a count and the Selection
+  list shows how many tags are hidden when the column is narrow.
+
 ## [1.19.0] — 2026-12-13
 
 - **In-depth** builds heatmaps across 22 dimensions. Filter by multiple

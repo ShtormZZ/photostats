@@ -6,6 +6,9 @@ const indepthPage = (() => {
   const x = ui("X"), y = ui("Y"), value = ui("Value"), scale = ui("Log");
   const scroll = ui("Scroll"), tip = ui("Tip"), wrap = document.querySelector(".wrap");
   const filters = ui("Filters");
+  const xy = createXYPlot(ui, loadChart, openSelection, () => selected?.rect);
+  const spatial = createPlot3D(ui, loadChart);
+  let mode = "Heatmap";
   let filterViews = [];
   const axes = [[x, ui("XExact")], [y, ui("YExact")]];
   const measures = {
@@ -125,7 +128,7 @@ const indepthPage = (() => {
       for (const box of list.querySelectorAll(":checked")) box.checked = false;
       search.value = "";
       updateScope();
-      loadMap();
+      loadChart();
     };
     menu.ontoggle = () => {
       if (menu.open) closeMenus(menu);
@@ -143,7 +146,7 @@ const indepthPage = (() => {
   filters.onchange = e => {
     if (e.target.type !== "checkbox") return;
     updateScope();
-    loadMap();
+    loadChart();
   };
   filters.onkeydown = e => {
     if (e.key !== "Escape") return;
@@ -162,7 +165,7 @@ const indepthPage = (() => {
     filters.reset();
     updateScope();
   }
-  ui("Clear").onclick = () => { clearFilters(); loadMap(); };
+  ui("Clear").onclick = () => { clearFilters(); loadChart(); };
   const ratio = (num, den) => den ? 100 * num / den : null;
   const number = n => n === null ? "—" : n.toFixed(1);
   function bytes(n){
@@ -268,10 +271,7 @@ const indepthPage = (() => {
       hideTip();
       scroll.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
       button.setAttribute("aria-pressed", "true");
-      selected = {key, title};
-      folder = "";
-      refreshSelection();
-      ui("Chosen").scrollIntoView({block:"start"});
+      openSelection({key, title});
     };
     td.append(button);
     return td;
@@ -402,13 +402,24 @@ const indepthPage = (() => {
     return q;
   }
   function params(){
-    const q = query();
-    q.set("cell", selected.key);
+    const q = mode === "XY" ? new URLSearchParams(new FormData(filters)) : query();
+    if (mode === "XY"){
+      q.set("x", ui("XYX").value);
+      q.set("y", ui("XYY").value);
+      q.set("xy_rect", JSON.stringify(selected.rect));
+    } else q.set("cell", selected.key);
     if (folder) q.set("folder", folder);
     return q;
   }
+  function openSelection(choice){
+    selected = choice;
+    folder = "";
+    refreshSelection();
+    ui("Chosen").scrollIntoView({block:"start"});
+  }
   function closeSelection(){
     selected = null;
+    ui("Area").hidden = true;
     folder = "";
     wrap.classList.remove("depth-selected");
     ui("Chosen").hidden = true;
@@ -441,11 +452,14 @@ const indepthPage = (() => {
   }
   function error(e){
     if (e.name === "AbortError" || state.page !== "indepth") return;
-    ui("Status").textContent = requestMessage(e, "Could not load the heatmap.");
+    ui("Status").textContent = requestMessage(e, "Could not load the chart.");
     ui("Retry").hidden = false;
   }
-  async function loadMap(keep = false){
+  async function loadChart(keep = false){
     ctl.indepth?.abort();
+    hideTip();
+    xy.clear();
+    spatial.clear();
     ui("Retry").hidden = true;
     if (!keep){
       closeSelection();
@@ -454,6 +468,16 @@ const indepthPage = (() => {
       firstX = firstY = 0;
       ui("Results").hidden = ui("MinLabel").hidden = ui("LogLabel").hidden = true;
       scroll.replaceChildren();
+    }
+    if (mode !== "Heatmap"){
+      const plot = mode === "XY" ? xy : spatial;
+      ui("Status").textContent = "Loading " + mode + " plot…";
+      try {
+        const q = plot.query(new URLSearchParams(new FormData(filters)));
+        const endpoint = mode === "XY" ? "xy" : "xyz";
+        plot.render(await ask("indepth", "/api/indepth/" + endpoint + "?" + q));
+        return true;
+      } catch (e){ error(e); return; }
     }
     enableAxes();
     if (!x.value || !y.value || !value.value){
@@ -476,11 +500,13 @@ const indepthPage = (() => {
     } catch (e){ error(e); }
   }
   async function enter(){
-    ui("Controls").inert = filters.inert = true;
+    ui("Modes").inert = ui("3DControls").inert = ui("XYControls").inert = ui("Controls").inert = filters.inert = true;
     ui("Status").textContent = "Loading axes and filters…";
     try {
       const options = await ask("indepthOptions", "/api/indepth/options");
       if (!config){
+        xy.init(options.xy, options.xyColours);
+        spatial.init(options.xy, options.xyColours);
         for (const [select] of axes){
           for (const {name, axes:items} of options.groups){
             const group = element("optgroup");
@@ -499,19 +525,34 @@ const indepthPage = (() => {
       filters.replaceChildren(...filterViews.map(view => view.menu));
       config = options;
       updateScope();
-      ui("Controls").inert = filters.inert = false;
+      ui("Modes").inert = ui("3DControls").inert = ui("XYControls").inert = ui("Controls").inert = filters.inert = false;
       $("ver").textContent = "v" + config.version;
     } catch (e){ error(e); return; }
     state.files = config.files;
     state.mixedMax = config.mixedMax;
-    return loadMap();
+    return loadChart();
   }
   function leave(){
     closeMenus();
     ctl.indepth?.abort();
     ctl.indepthOptions?.abort();
+    xy.clear();
+    spatial.clear();
     closeSelection();
     hideTip();
+  }
+  for (const name of ["Heatmap","XY","3D"]){
+    ui(name).onclick = () => {
+      if (mode === name) return;
+      if (mode === "XY" && name === "3D") spatial.fromXY();
+      ui(mode).setAttribute("aria-pressed","false");
+      mode = name;
+      ui(mode).setAttribute("aria-pressed","true");
+      ui("Controls").hidden = mode !== "Heatmap";
+      ui("XYControls").hidden = mode !== "XY";
+      ui("3DControls").hidden = mode !== "3D";
+      loadChart();
+    };
   }
   ui("Controls").onsubmit = e => e.preventDefault();
   ui("Controls").onchange = e => {
@@ -521,21 +562,23 @@ const indepthPage = (() => {
       render();
       scroll.scrollTop = 0;
     }
-    else loadMap();
+    else loadChart();
   };
   ui("Swap").onclick = () => {
     resetSort();
     [x.value, y.value] = [y.value, x.value];
     [ui("XExact").checked, ui("YExact").checked] = [ui("YExact").checked, ui("XExact").checked];
-    loadMap();
+    loadChart();
   };
   ui("Reset").onclick = () => {
     resetSort();
     clearFilters();
     ui("Controls").reset();
+    ui("XYControls").reset();
+    spatial.reset();
     ui("Min").value = 1;
     scale.checked = false;
-    if (config) loadMap();
+    if (config) loadChart();
   };
   ui("Min").onchange = () => {
     ui("Min").value = Math.max(1, Math.floor(ui("Min").valueAsNumber || 1));
@@ -546,6 +589,9 @@ const indepthPage = (() => {
   ui("Folder").onclick = () => setFolder("");
   ui("Retry").onclick = enter;
   return {enter, leave, params, refreshSelection, setFolder,
-    equivalent: () => x.value === "focal35" || y.value === "focal35",
-    ratingChanged: () => { if (config) loadMap(true); }};
+    equivalent: () => (mode === "XY" ? [ui("XYX"), ui("XYY")] : [x,y]).some(axis => axis.value === "focal35"),
+    ratingChanged: () => {
+      if (config && mode === "Heatmap") loadChart(true);
+      else if (mode === "XY" && selected && state.sort === "rating") refreshSelection();
+    }};
 })();

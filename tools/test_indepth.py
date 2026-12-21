@@ -1,7 +1,7 @@
 # PhotoArchiveMax — statistics for a personal photo archive
 # Copyright (C) 2026 Sergey Inyutin
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Heatmap aggregation and Selection parity on a disposable catalogue."""
+"""In-depth charts and Selection parity on a disposable catalogue."""
 
 import csv
 import io
@@ -48,6 +48,143 @@ class HeatmapTests(unittest.TestCase):
         r = self.client.get(endpoint, query_string=args)
         self.assertEqual(r.status_code, 200, r.data[:200])
         return r.get_json()
+
+    def test_xy_axes_and_filters(self):
+        axes = {a["key"] for a in self.get("/api/indepth/options")["xy"]}
+        expected = dict(brightness=.4231, contrast=.1932, sharpness=20, mean=15,
+                        sharp_center=10, sharp_edge=20, iso=400, exposure=.009,
+                        aperture=2.8, focal=50, focal35=75)
+        self.assertEqual(axes, set(expected))
+        with closing(db_schema.connect(app.DB_PATH)) as con, con:
+            con.execute("UPDATE photos SET brightness=.4231, contrast=.1932, iso=400, "
+                        "fnumber=2.8, focal35=75 WHERE id=2")
+        for key in axes:
+            other = "contrast" if key == "brightness" else "brightness"
+            for x, y in ((key, other), (other, key)):
+                with self.subTest(x=x, y=y):
+                    data = self.get("/api/indepth/xy", x=x, y=y, year=[2024, 2025],
+                                    camera=["Фото % _", "other"])
+                    self.assertEqual(data, dict(points=[[expected[x], expected[y]]], skipped=0))
+
+    def test_xy_missing_duplicate_boundaries_and_cache(self):
+        with closing(db_schema.connect(app.DB_PATH)) as con, con:
+            con.execute("UPDATE photos SET brightness=0 WHERE id=1")
+            con.execute("UPDATE photos SET brightness=1 WHERE id IN (2,3,4)")
+            con.execute("UPDATE photos SET sharp_center=20 WHERE id=4")
+            con.execute("UPDATE photos SET sharp_center=99 WHERE id=3")
+        query = dict(x="brightness", y="sharpness")
+        data = self.get("/api/indepth/xy", **query)
+        self.assertCountEqual(data["points"], [[0, 0], [1, 20], [1, 20]])
+        self.assertEqual(data["skipped"], 2)
+        self.assertEqual(self.get("/api/indepth/xy", **query), data)
+        self.assertEqual(self.get("/api/indepth/xy", **query, year=2024),
+                         dict(points=[], skipped=0))
+        with closing(db_schema.connect(app.DB_PATH)) as con, con:
+            con.execute("UPDATE photos SET sharp_edge=0 WHERE id=3")
+        self.assertIn([1, 99], self.get("/api/indepth/xy", **query)["points"])
+        # Exact EXIF axes map to the same SQL expressions in both modes.
+        self.get(x="focal", y="exposure", x_exact=1, y_exact=1)
+        self.assertEqual(len(self.get("/api/indepth/xy", x="focal", y="exposure")["points"]), 4)
+
+    def test_xy_colour_keeps_missing_and_zero(self):
+        with closing(db_schema.connect(app.DB_PATH)) as con, con:
+            con.execute("UPDATE photos SET contrast=0 WHERE id=1")
+            con.execute("UPDATE photos SET contrast=.125 WHERE id=2")
+        axes = dict(x="exposure", y="focal", year=2025)
+        plain = self.get("/api/indepth/xy", **axes)
+        colour = self.get("/api/indepth/xy", **axes, z="contrast")
+        self.assertEqual(colour["skipped"], plain["skipped"])
+        self.assertCountEqual([row[:2] for row in colour["points"]], plain["points"])
+        self.assertCountEqual(colour["points"], [[.008, 50, 0], [.009, 50, .125],
+                                                 [.009, 50, None], [.004, 35, None]])
+        sharp = self.get("/api/indepth/xy", **axes, z="sharpness")
+        self.assertCountEqual([row[2] for row in sharp["points"]], [0, 20, None, 40])
+        self.assertEqual(self.get("/api/indepth/xy", **axes), plain)
+
+    def test_xy_invalid_axes(self):
+        for query in ("x=iso", "x=iso&y=iso", "x=path&y=iso", "x=year&y=brightness",
+                      "x=iso&y=brightness&z=filename", "x=taken&y=brightness",
+                      "x=iso&y=time_of_day&z=contrast", "x=color&y=iso", "x=iso&y=color"):
+            self.assertEqual(self.client.get("/api/indepth/xy?" + query).status_code, 400)
+
+    def test_xy_time_colours_only_use_camera_clock(self):
+        options = self.get("/api/indepth/options")
+        self.assertEqual({o["key"] for o in options["xyColours"]}, {"time_of_day", "taken", "color"})
+        with closing(db_schema.connect(app.DB_PATH)) as con, con:
+            con.execute("UPDATE photos SET taken='1970-01-01 00:00:00' WHERE path='1.raw'")
+            con.executemany("UPDATE photos SET taken=?,date_src=? WHERE id=?", [
+                ("1970-01-01 00:00:00", "exif", 1),
+                ("1970-01-02 00:00:00", "exif", 2),
+                ("1970-01-02 23:59:59", "exif", 3),
+                ("1970-01-02 12:34:56", "file", 4),
+            ])
+        for key, expected in (("time_of_day", [0, 0, 86399, None]),
+                              ("taken", [0, 86400, 172799, None])):
+            data = self.get("/api/indepth/xy", x="exposure", y="focal", z=key)
+            self.assertCountEqual([row[2] for row in data["points"]], expected)
+            self.assertEqual(data["skipped"], 1)
+
+    def test_xy_dominant_colour_uses_measured_swatch(self):
+        with closing(db_schema.connect(app.DB_PATH)) as con, con:
+            con.executemany("UPDATE photos SET color_hex=? WHERE id=?",
+                            [("#000000", 1), ("#eF315B", 2), ("invalid", 3)])
+        query = dict(x="exposure", y="focal", z="color")
+        data = self.get("/api/indepth/xy", **query)
+        self.assertCountEqual(data["points"], [[.008, 50, "#000000"], [.009, 50, "#eF315B"],
+                                               [.009, 50, None], [.004, 35, None]])
+        self.assertEqual(data["skipped"], 1)
+        query["xy_rect"] = "[0.009,0.009,50,50]"
+        self.assertEqual(self.get("/api/photos", **query)["total"], 2)
+
+    def test_xyz_requires_three_coordinates_but_not_colour(self):
+        with closing(db_schema.connect(app.DB_PATH)) as con, con:
+            con.execute("UPDATE photos SET color_hex='#075AA9' WHERE id=2")
+        query = dict(x="exposure", y="focal", z="sharpness")
+        result = self.get("/api/indepth/xyz", **query)
+        self.assertCountEqual(result["points"], [[.008,50,0,None], [.009,50,20,"#075AA9"], [.004,35,40,None]])
+        self.assertEqual(result["skipped"], 2)
+        self.assertEqual(self.get("/api/indepth/xyz", **query, camera=["Фото % _"])["points"],
+                         [[.009,50,20,"#075AA9"]])
+        self.assertEqual(len(self.get("/api/indepth/xy", **query)["points"]), 4)
+        query["z"] = "time_of_day"
+        self.assertEqual(self.get("/api/indepth/xyz", **query)["points"], [[.008,50,43200,None]])
+        for z in ("color", "path", "exposure", "focal", None):
+            query["z"] = z
+            self.assertEqual(self.client.get("/api/indepth/xyz", query_string=query).status_code, 400)
+
+    def test_xy_rectangle_selection(self):
+        with closing(db_schema.connect(app.DB_PATH)) as con, con:
+            con.execute("UPDATE photos SET brightness=.4231 WHERE id IN (1,2,3,4)")
+            con.execute("UPDATE photos SET sharp_center=20 WHERE id=4")
+            con.execute("UPDATE photos SET folder='other', year=2024 WHERE id=4")
+        query = dict(x="brightness", y="sharpness", xy_rect="[0.4231,0.5,0,20]",
+                     year=[2024, 2025])
+        photos = self.get("/api/photos", **query, limit=1)
+        self.assertEqual(photos["total"], 3)
+        self.assertEqual(len(photos["items"]), 1)
+        self.assertCountEqual([p["id"] for p in self.get("/api/random", **query)["items"]], [1, 2, 4])
+        folders = self.get("/api/folders", **query)["items"]
+        self.assertEqual({f["folder"]: f["n"] for f in folders}, {"archive": 2, "other": 1})
+        self.assertEqual(self.get("/api/photos", **query, folder="other")["total"], 1)
+        self.assertEqual(self.get("/api/photos", **query, camera=["Фото % _"])["total"], 1)
+        paths = self.client.get("/api/export/paths", query_string=query)
+        self.assertEqual(paths.data.decode("utf-8-sig").splitlines(), ["Path", "1.jpg", "2.jpg", "4.jpg"])
+        # Both overlapping points count even when Z is missing. A NULL axis never matches.
+        query.update(xy_rect="[0.4231,0.4231,20,20]", z="contrast")
+        self.assertCountEqual([p["id"] for p in self.get("/api/photos", **query)["items"]], [2, 4])
+        query.update(x="mean", y="exposure", xy_rect="[15,15,0.009,0.009]")
+        self.assertEqual([p["id"] for p in self.get("/api/photos", **query)["items"]], [2])
+        query.update(xy_rect="[15,15,0.009000001,0.01]")
+        self.assertEqual(self.get("/api/photos", **query)["total"], 0)
+
+    def test_invalid_xy_rectangle(self):
+        query = dict(x="brightness", y="sharpness")
+        for rect in ("bad", "null", "[]", "[0,1,2]", "[0,1,2,3,4]", "[0,1,2,true]",
+                     '[0,1,2,"3"]', "[0,1,2,NaN]", "[0,1,2,1e999]", "[1,0,2,3]", "[0,1,3,2]"):
+            self.assertEqual(self.client.get("/api/photos", query_string=dict(query, xy_rect=rect)).status_code, 400)
+        for extra in (dict(x="path"), dict(y="brightness"), dict(cell="[0,0]")):
+            args = dict(query, xy_rect="[0,1,2,3]", **extra)
+            self.assertEqual(self.client.get("/api/export/paths", query_string=args).status_code, 400)
 
     def test_metrics_and_revision(self):
         args = dict(x="exposure", y="focal")

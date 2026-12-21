@@ -188,8 +188,7 @@ Panels are grouped, and each group folds away.
 **When** — a film-strip timeline of the whole archive, months of the year,
 time of day with day and night on separate tracks.
 
-**Rating and tags** — stars and marks of your own, and up to three words a
-photo. See below.
+**Rating and tags** — stars, personal ratings and up to five tags per photo.
 
 **EXIF metrics** — camera brands, models, lenses, focal lengths, aperture,
 shutter speed, ISO, file size, format and duplicates. Pick a camera or a lens and a second
@@ -229,10 +228,11 @@ control is in the photo card, to the right of the picture.
 
 ### Tags
 
-A photo takes **up to three tags**: one word each, letters and digits, no
-spaces and no punctuation. Any alphabet will do — `море` is as good a tag as
-`sea` — and everything is stored in lower case, so `Sea`, `SEA` and `sea` are
-one tag rather than three.
+A photo takes **up to five tags**. Each tag can contain up to 24 characters,
+including letters from any alphabet, digits, underscores (`_`) and hyphens (`-`).
+Spaces are invalid. Tags are case-insensitive, so `North_Sea-2026` and
+`north_sea-2026` refer to the same tag. The filter for photos without tags
+reserves the name `__none__`.
 
 Open a row in the list, or the photo card, and there is a field under the
 rating. Type, and the tags already in the archive appear underneath with the
@@ -241,9 +241,10 @@ a near miss of it. The suggestions come from the whole archive, not from what
 is filtered at the time, so a tag used elsewhere is still offered. Enter takes
 what you typed, arrows walk the list, and the **×** on a chip removes that tag.
 
-The limit of three is the point of the feature. A photo with a dozen tags is a
-photo nobody will find again, and three fit on one line everywhere they are
-shown — in the list, in an expanded row and in the card.
+The counter beside the input shows how many tags the photo has, for example
+`3/5`. The expanded row and photo card show all tags. When the **Selection**
+column is too narrow, `+2` means two more tags are hidden. Hover over the
+column entry to see the full list.
 
 The panel lists tags by how many photos carry each. Photos with no tag are not
 a row there — while an archive is being tagged they are nearly all of it, and a
@@ -481,6 +482,80 @@ display. Hover for details or click a populated cell to open **Selection**
 below the map with all photos at that intersection, including unmeasured ones.
 **Reset** clears the controls and closes the selection.
 
+### In-depth XY plots
+
+Choose **In-depth → XY plot** to see **Brightness** on the horizontal axis
+and **Sharpness** on the vertical axis. Each photo contributes one point at
+its measured values. Brighter areas of the cloud indicate more photos.
+Sharpness uses the sharper of the centre and edges. You can also choose
+their average, either zone, contrast, ISO, shutter speed, aperture or
+either focal length on either axis. **⇄** swaps the axes and recalculates
+the trend. ISO and shutter speed support **Log scale** for positive values.
+
+The plot shares the heatmap's year and equipment filters. Photos missing
+either measurement are counted separately. Run **Analyse images** if image
+measurements are missing. Hover over the plot for values and sample sizes.
+
+**Trend** shows the mean or median Y for small intervals of X. By default
+200 intervals give a brightness step of 0.5 percentage points. For EXIF
+settings with at most that many distinct X values, each value gets its own
+sample. **Min photos** leaves gaps where samples are too small (default 10).
+These settings affect only the line. Choose **Off** to see just the points.
+
+Use **+** and **−** for independent X and Y zoom. The mouse wheel zooms
+both axes around the pointer inside the plot, or just one axis over its
+tick labels. Drag to pan. **Reset zoom** restores the full range while
+keeping your filters and chart settings. Zooming preserves the trend
+calculated for the full filtered sample.
+
+Choose **Z · Point colour** to colour the points by a third measurement.
+For example, select ISO to see how sensitivity varies across the brightness
+and sharpness plot. The colour scale stays fixed while you zoom. ISO and
+shutter speed also support logarithmic colour scales. For numeric scales,
+photos sharing a pixel use their mean measured Z. Hover or tap to see
+the value and sample size.
+
+Choose **Dominant colour** to paint each point with its photo's dominant
+shade. Hover or tap to see its **#RRGGBB** code. Where points overlap, one
+photo's shade is shown and **Selection** includes all the photos. Missing
+colours appear grey with a dash in the tooltip. Run **Analyse images** to
+measure them.
+
+Set **Z min** or **Z max** to limit the colour scale. For example, set
+**Z max** to 3200 for ISO. An ISO 32000 photo then takes the top colour
+and its tooltip still shows 32000. Leave either limit blank for automatic
+scaling or click **Auto** to clear both. Limits affect only colour. Enter
+brightness in percent and shutter speed in seconds.
+
+Two additional Z options use the camera clock. **Time of day** compares
+capture times across days. **Capture date and time** colours photos in
+chronological order. Their limits accept times or full dates and times,
+respectively. The clock is shown as recorded. Photos dated only by file
+modification time appear grey.
+
+Drag a rectangle on the plot to open **Selection** below it. When zoomed,
+hold **Shift** while dragging to select instead of panning. You can also
+press **Select area** before dragging, including on a touch screen.
+**Esc** cancels a drag. The selection includes every photo inside the X
+and Y limits, including overlapping points and photos without Z. Zooming
+or changing the trend or colour keeps the selection. **Close selection**
+removes the rectangle without resetting the plot.
+
+### In-depth 3D plots
+
+Open **In-depth → 3D plot** to explore brightness, sharpness and ISO together.
+When switching from **XY plot**, the chart carries over distinct numeric
+axes. Z can also show **Time of day** or **Capture date and time**.
+Choose **Dominant colour** under **Point colour** to see each photo's
+measured shade while keeping Z as a spatial axis. Grey marks missing colours.
+The chart counts and skips photos missing any of the three coordinates.
+
+Drag with a mouse or finger to rotate, or focus the chart and use the arrow
+keys. Scroll or press **+** and **−** to zoom. Hold **Shift** and drag to pan.
+**XY**, **XZ** and **YZ** show the cloud straight on for each pair of axes.
+**Reset view** restores the starting angle and zoom while keeping the filters
+and axes. Hover or tap a point to see its values.
+
 ### Directory tree
 
 Open **Directories** in the top navigation for a tree of the whole indexed
@@ -500,6 +575,32 @@ switching pages in the same browser tab.
 The tree describes files stored in the database, not the live filesystem.
 Empty directories and directories with no indexed files are not recorded;
 intermediate parent directories are included to show the hierarchy.
+
+### Filters and bulk tag changes in Tasks
+
+Under **Tags**, select **No tags** to find untagged photos. Selecting tags
+as well includes photos with any of those tags. Combine **Dominant colour**
+and **Centre colour** to filter the whole frame and its centre independently.
+**Focus** compares centre and edge sharpness using the Statistics categories.
+
+Choose a year, month or hour in **Time filter**. Combine it with a camera,
+lens, focal length, aperture, ISO or shutter speed in **Extra filter**.
+**Focal length** uses the actual focal length and **Focal length (35 mm)**
+uses the 35 mm equivalent. Each list counts photos matching the other filters.
+
+Select photos under **Filters**, choose **Add tags** or **Remove tags** under
+**Task**, then use **Choose tag** to find an existing tag. In **Add tags** you
+can also type a new tag such as `north_sea-2026` and click **Use tag** or
+press Enter. Check the photo count and click **Run task**. A new tag appears
+in the list once applied to a photo. The task covers every matching photo, including pages
+you haven't loaded. With no filters it covers the entire visible archive.
+
+The result shows how many photos changed. Adding a tag ignores duplicates and
+reports how many photos were skipped because they already had five other tags.
+**Undo** reverses the last bulk change in Tasks during this browser session,
+even after changing filters or reloading the page. Restarting the server clears
+the undo record. If later edits conflict with the reversal, Undo leaves all
+photos unchanged.
 
 ### Photo timeline
 
@@ -549,9 +650,36 @@ With **15 per day** enabled, Portfolio selects up to 15 highlights per day by
 rating and packs them by the same rules. The date tile sits outside that limit.
 There is no **Show all** button or day action in Portfolio. Turn the limit off to load all
 matching photos automatically. Resizing changes placement, not the selection.
-Switching views keeps the filters and scroll anchor. Timeline retains its day
+Switching between Timeline and Portfolio keeps the filters and scroll anchor. Timeline retains its day
 actions and Show all control; an expanded Timeline day still respects the limit
 when switching to Portfolio. The view resets on reload.
+
+**View → Flow** plays a continuous right-to-left stream. **Order → By time**
+starts with the oldest matching photo by default. **Order → Random** shuffles
+the entire filtered selection, showing each photo once per pass and reshuffling
+before the next pass.
+The date follows the photo nearest the centre. Flow has its own rating settings,
+initially **All** with **Include unrated** on. Tags, the extra filter and
+**15 per day** are shared across views. With the limit on, Flow selects daily
+highlights by rating before applying the chosen playback order.
+
+Small bad and 1–3 star photos drift slowly in the background. Unrated and
+four-star photos occupy the middle layer. Large five-star and 5+ photos move
+fastest in front. Small photos stay clear of foreground photos as they pass.
+Each foreground photo can overlap at most one other foreground photo per pass,
+by up to 10% of the smaller photo's area. Each
+photo varies in size (±20%) and speed (±10%) within its layer. Shapes follow
+large Portfolio tiles, with all portraits shown at 3×4 after EXIF rotation.
+Flow requests 1400–2800 pixels on the long edge for foreground photos,
+accounting for screen pixel density. Only comments appear on the photos.
+
+Press **Space** to pause or resume, scroll ahead or back through recent photos,
+and choose **Speed** from 0.25× to 4×. **Density** changes the target number
+of photos on screen independently of speed. Choose **Default**, −10%, +10%,
++20% or +30%. Flow adjusts photo sizes and spacing. The actual count depends
+on the photo shapes and overlap limits. Clicking a photo pauses playback until
+you close the card. Hovering keeps the stream moving. Press **F** for full
+screen and **Esc** to exit. If the browser blocks full screen, Flow fills the tab.
 
 **Filter** chooses one additional dimension: **Year**, **Camera models**,
 **Lenses**, **Focal lengths** or **Aperture**. The second list selects one option.
@@ -608,7 +736,7 @@ Press **OK** to add the selected tags to every photo matching the current Timeli
 filters in that day, including photos hidden by **15 per day**. The dialog shows
 the number of matches and warns when filters exclude any photos from the day.
 Existing tags are kept and duplicates ignored. If adding the tags would exceed
-the three-tag limit on any photo, the entire operation is blocked with an
+the five-tag limit on any photo, the entire operation is blocked with an
 explanation; choose fewer tags. Cancel leaves the photos unchanged.
 
 **Remove tags** opens a checklist of all tags used by matching photos in that day,
@@ -790,8 +918,7 @@ the server or scanner starts; no photo re-scan is needed for these updates.
 Two columns there are yours rather than the scanner's: `mark`, the rating you
 set, and `comment`. No pass writes either, so re-reading metadata keeps them.
 
-Tags are the one thing not in that table — a photo takes up to three of them,
-which is not the shape of a column. They live in `photo_tags`, a row per tag per
+Each photo can have up to five tags. They live in `photo_tags`, a row per tag per
 photo, with a trigger that clears a photo's tags when its row goes. The status
 line at the top of the page reads `jobs`, where each pass records its progress;
 only the last fifty passes are kept.

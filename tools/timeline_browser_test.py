@@ -177,6 +177,198 @@ SCRIPT = r"""
       check("Reload turns the sharpness overlay off", !$("timelineShowSharpness").checked);
       check("Reload collapses Help", $("timelineHelp").hidden && $("timelineHelpToggle").getAttribute("aria-expanded") === "false");
       check("No horizontal overflow", document.documentElement.scrollWidth <= innerWidth + 1);
+      const savedOrder = photoTimeline.order;
+      const flowTiles = () => [...$("timelineStage").querySelectorAll(".timeline-photo")];
+      const visibleFlow = () => flowTiles().filter(button => !button.inert);
+      const wheel = deltaY => $("timelineStage").dispatchEvent(new WheelEvent("wheel", {deltaY,cancelable:true}));
+      change("timelineView", "flow");
+      await wait(() => visibleFlow().length && visibleFlow()[0].classList.contains("in"), "Flow thumbnails");
+      check("Flow starts at the oldest day with all ratings and no sort control",
+        $("flowOrder").value === "time" && $("timelineRating").value === "all" && $("timelineUnrated").checked &&
+        !$("timelineOrder").getClientRects().length && photoTimeline.days[0].day === "2019-01-01" &&
+        visibleFlow()[0].dataset.pid === "3001" && !$("portfolioShowBigPics").getClientRects().length);
+      check("Flow starts at the existing density with five choices beside Speed",
+        $("flowDensity").getClientRects().length && $("flowDensity").value === "1" &&
+        [...$("flowDensity").options].map(option => Number(option.value)).join() === "0.9,1,1.1,1.2,1.3");
+      check("Flow layers use effective ratings", ["bad","1","2","3",null,"4","5","great"]
+        .every((mark, i) => flowLayer({mark}) === [0,0,0,0,1,1,2,2][i]) &&
+        flowLayer({rating:5}) === 2 && flowLayer({rating:5,mark:"bad"}) === 0);
+      const portrait = visibleFlow()[0], decoded = portrait.querySelector("img");
+      check("Flow keeps a thin black border inside each photo's bounds", visibleFlow().every(button => {
+        const style = getComputedStyle(button);
+        return style.border === "1px solid rgb(0, 0, 0)" && style.boxSizing === "border-box";
+      }));
+      check("Flow uses the decoded orientation when catalogue dimensions are missing",
+        decoded.naturalHeight > decoded.naturalWidth && Math.abs(portrait.offsetWidth / portrait.offsetHeight - .75) < .02);
+      check("Flow prioritises portrait orientation over the Portfolio square crop",
+        flowPhotoShape({id:3001, width:1600, height:1200, sharp_center_l:"very sharp", sharp_edge_l:"soft"}) ===
+        portfolioTileSizes.portrait);
+      check("Flow requests the primary photo for foreground tiles, including high-density displays",
+        new URL(portrait.thumbJob.url, location.href).searchParams.get("s") === "1400" &&
+        flowThumbnailSize({mark:"5"}, 620, 2) === 2100 && flowThumbnailSize({mark:"great"}, 620, 3) === 2800);
+      const trajectories = [];
+      for (let i = 0; i < 400; i++){
+        const photo = {id:100000 + i, mark:["bad","4","5","great",null][i%5], width:[3,4,8][i%3], height:4};
+        trajectories.push(placeFlowPhoto(photo, 1920, 950, trajectories, 25.2));
+      }
+      check("Flow varies size within 20% and preserves Portfolio shapes", trajectories.every(tile => {
+        const shape = portfolioPhotoShape(tile.photo);
+        const factor = Math.max(tile.w, tile.h) / [140,224,520][tile.layer];
+        return factor >= .8 && factor <= 1.2 && Math.abs(tile.w/tile.h - shape.width/shape.height) < .001;
+      }));
+      check("Flow varies each shot's speed within 10% of its layer", [0,1,2].every(layer => {
+        const shots = trajectories.filter(tile => tile.layer === layer), base = [.8,1,1.22][layer];
+        // A crowded track can reject the faster trajectories to avoid collisions.
+        // Check the available speed range on an empty track and the bounds on both.
+        const free = shots.map(tile => placeFlowPhoto(tile.photo, 1920, 950, [], 25.2).speed / base);
+        const speeds = free.concat(shots.map(tile => tile.speed / base));
+        return Math.min(...speeds) >= .9 - 1e-8 && Math.max(...speeds) <= 1.1 + 1e-8 &&
+          Math.max(...free) - Math.min(...free) > .1;
+      }));
+      // Check the whole shared path, including brief passes between animation frames.
+      const foregroundClear = tiles => {
+        const paired = new Set();
+        for (const [index, a] of tiles.entries()){
+          for (const b of tiles.slice(index + 1)){
+            if (b.start >= a.end) break;
+            if (Math.max(a.layer, b.layer) !== 2 || a.layer === 1 || b.layer === 1) continue;
+            const dy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+            if (dy <= 0) continue;
+            const end = Math.min(a.end, b.end);
+            const separation = time => (b.start - time) * b.speed - (a.start - time) * a.speed;
+            // The newer photo enters from the right. If it passes the older
+            // one, their left edges coincide somewhere along the way.
+            const dx = Math.min(separation(b.start), separation(end));
+            const overlap = Math.min(a.w - dx, a.w, b.w);
+            if (overlap <= 0) continue;
+            if (a.layer === 0 || b.layer === 0 || paired.has(a) || paired.has(b)) return false;
+            if (overlap * dy > .10001 * Math.min(a.w * a.h, b.w * b.h)) return false;
+            paired.add(a); paired.add(b);
+          }
+        }
+        return true;
+      };
+      check("Small Flow photos never pass behind large ones, in either entry order", foregroundClear(trajectories));
+      const foreground = [];
+      for (let i = 0; i < 100; i++){
+        const photo = {id:101000 + i, mark:i%2 ? "5" : "great", width:i%3 ? 4 : 3, height:4};
+        foreground.push(placeFlowPhoto(photo, 1920, 950, foreground, 25.2));
+      }
+      check("Even a run of 5 and 5+ photos only overlaps in pairs by at most 10%", foregroundClear(foreground));
+      check("Flow limits occlusion even when faster photos pass slower ones", trajectories.every((tile, index) => {
+        if (index && tile.start <= trajectories[index-1].start) return false;
+        const nearby = trajectories.filter(other => other !== tile && other.end > tile.start && other.start < tile.end &&
+          (other.layer > tile.layer || other.layer === tile.layer && other.start > tile.start));
+        for (let step = 0; step <= 20; step++){
+          const time = tile.start + (tile.end - tile.start) * step / 20;
+          const x = (tile.start - time) * tile.speed;
+          let covered = 0;
+          for (const other of nearby){
+            if (other.start >= time || other.end <= time) continue;
+            const ox = (other.start - time) * other.speed;
+            covered += Math.max(0, Math.min(x + tile.w, ox + other.w) - Math.max(x, ox)) *
+              Math.max(0, Math.min(tile.y + tile.h, other.y + other.h) - Math.max(tile.y, other.y));
+          }
+          if (covered > .40001 * tile.w * tile.h) return false;
+        }
+        return true;
+      }));
+      const tile = visibleFlow().at(-1), startX = tile.getBoundingClientRect().left;
+      await wait(() => tile.getBoundingClientRect().left < startX, "Flow moves left");
+      $("flowPlay").click();
+      const pausedX = tile.getBoundingClientRect().left;
+      await delay(80);
+      check("Pause stops Flow", pausedX === tile.getBoundingClientRect().left);
+      wheel(15);
+      await wait(() => tile.getBoundingClientRect().left < pausedX, "Flow forward");
+      wheel(-15);
+      await wait(() => Math.abs(tile.getBoundingClientRect().left - pausedX) < .1, "Flow back");
+      check("Flow hides ratings and sharpness", !tile.querySelector(".timeline-badge").getClientRects().length &&
+        !tile.querySelector(".timeline-sharpness")?.getClientRects().length);
+      $("flowPlay").click();
+      tile.click();
+      await wait(() => state.shown?.id === Number(tile.dataset.pid), "open Flow card");
+      const cardX = tile.getBoundingClientRect().left;
+      await delay(80);
+      check("Flow holds its place while inspecting a photo", cardX === tile.getBoundingClientRect().left);
+      closeDetail();
+      await wait(() => tile.getBoundingClientRect().left < cardX, "resume Flow");
+      $("flowPlay").click();
+      const centreX = button => {
+        const box = button.getBoundingClientRect();
+        return box.left + box.width / 2;
+      };
+      const middle = $("timelineStage").clientWidth / 2;
+      const epoch = photoTimeline.epoch;
+      for (const factor of [1.3, 1.2, 1.1, .9, 1]){
+        const central = visibleFlow().sort((a,b) => Math.abs(centreX(a) - middle) - Math.abs(centreX(b) - middle))[0];
+        const oldX = centreX(central), oldWidth = central.getBoundingClientRect().width;
+        const scale = Math.sqrt(Number($("flowDensity").value) / factor);
+        change("flowDensity", String(factor));
+        await new Promise(requestAnimationFrame);
+        check("Density " + factor + " keeps the central photo, pause, speed and selection",
+          central.isConnected && Math.abs(centreX(central) - oldX) < 1 &&
+          Math.abs(central.getBoundingClientRect().width - oldWidth * scale) < 1 &&
+          $("flowPlay").textContent === "Play" && $("flowSpeed").value === "1" && photoTimeline.epoch === epoch);
+      }
+      $("flowPlay").click();
+      change("timelineLimit", true);
+      await wait(() => visibleFlow().length && photoTimeline.days[0]?.items.length === 15, "Flow highlights");
+      check("Flow uses the daily limit and chronological order", photoTimeline.days.every(day =>
+        !day.expanded && day.items.length <= 15 && JSON.stringify(ids(day.items)) === JSON.stringify(ids(byTime(day.items)))));
+      const highlights = photoTimeline.days.flatMap(day => ids(day.items)).sort();
+      const sample = highlights.slice(0, 5);
+      for (let pass = 0; pass < 12; pass++){
+        const last = sample.at(-1);
+        shuffleFlow(sample, last);
+        if (sample[0] === last || sample.slice().sort().join() !== highlights.slice(0, 5).join())
+          throw new Error("Repeated or missing photo at a shuffle boundary");
+      }
+      check("Each random pass contains every selected ID once and avoids a boundary repeat", sample.length === 5);
+      change("flowOrder", "random");
+      await wait(() => visibleFlow().length && !photoTimeline.loading, "shuffled Flow highlights");
+      visibleFlow()[0].click();
+      await wait(() => state.shown, "random Flow card");
+      check("Random shuffles the full filtered selection across days after the daily limit",
+        ids(state.deck).sort().join() === highlights.join() && ids(state.deck).join() !== ids(byTime(state.deck)).join() &&
+        new Set(state.deck.map(photoDay)).size > 1 && state.shown.id === state.deck[0].id);
+      const second = state.deck[1].id;
+      step(1);
+      check("Flow card arrows follow the shuffled order", state.shown.id === second);
+      closeDetail();
+      change("timelineLimit", false);
+      await wait(() => visibleFlow().length && !photoTimeline.loading, "random Flow batch");
+      visibleFlow()[0].click();
+      check("Random loads a bounded batch of distinct photos", state.deck.length === 64 && new Set(ids(state.deck)).size === 64);
+      closeDetail();
+      selectTimelineTag("missingflowtag", true);
+      await wait(() => photoTimeline.ended && !$("timelineRefresh").disabled, "empty random Flow selection");
+      check("Random honours empty filters", !flowTiles().length && $("timelineStatus").textContent.includes("No dated photos"));
+      selectTimelineTag("missingflowtag", false);
+      await postJSON("/api/tags/2003?tag=singleflow");
+      selectTimelineTag("singleflow", true);
+      await wait(() => visibleFlow().length === 1 && visibleFlow()[0].dataset.pid === "2003", "one-photo random Flow");
+      const firstPass = visibleFlow()[0];
+      await wait(() => {
+        if (firstPass.isConnected) wheel(100000);
+        return !firstPass.isConnected && visibleFlow().length === 1;
+      }, "second random pass");
+      visibleFlow()[0].click();
+      check("A short shuffled selection opens the current pass without old duplicates", ids(state.deck).join() === "2003");
+      closeDetail();
+      change("flowOrder", "time");
+      await wait(() => visibleFlow().length === 1 && visibleFlow()[0].dataset.pid === "2003", "one-photo Flow");
+      const single = visibleFlow()[0];
+      wheel(100000);
+      await wait(() => !single.isConnected && visibleFlow().some(button => button.dataset.pid === "2003"), "Flow wraps");
+      check("A single photo loops without duplicate visible copies", visibleFlow().length === 1);
+      selectTimelineTag("singleflow", false);
+      change("timelineView", "portfolio");
+      await settled();
+      check("Leaving Flow restores the shared rating and date order", $("timelineRating").value === "good" &&
+        photoTimeline.order === savedOrder && $("timelineOrder").getClientRects().length &&
+        !$("flowPlay").getClientRects().length && !$("flowDensity").getClientRects().length && !$("flowOrder").getClientRects().length &&
+        !$("timelineStage").querySelector(".timeline-photo[style*='translate3d']"));
       return finish({ok:true, checks, errors:window.timelineTestErrors});
     }
     check("Limit defaults off and days automatically expand", !photoTimeline.limitDaily &&
@@ -676,6 +868,36 @@ SCRIPT = r"""
       markRequests.join("/") === "great/" && effRating(shared) === exif &&
       ratingCount(exif) === exifCount && ratingCount("great") === greatCount);
     await saveTags(shared, ["sharedqa"]);
+    const cardTagInput = $("detail").querySelector(".tagctl input");
+    cardTagInput.value = "Sea_Side-1";
+    cardTagInput.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter", bubbles:true}));
+    await wait(() => !photoIsSaving(shared, "tags") && tagsOf(shared).includes("sea_side-1"), "card tag with separators");
+    const fiveTags = ["aa", "bb", "cc", "d".repeat(24), "e".repeat(24)];
+    await saveTags(shared, fiveTags.slice(0, 4));
+    const cardTags = () => $("detail").querySelector(".tagctl");
+    check("Card and expanded row count the four saved tags", TAG_MAX === 5 && TAG_LEN === 24 &&
+      cardTags().querySelector(".tag-count").textContent === "4/5" &&
+      sharedRow.nextElementSibling.querySelector(".tag-count").textContent === "4/5");
+    const fifthInput = cardTags().querySelector("input");
+    fifthInput.value = fiveTags[4];
+    fifthInput.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter", bubbles:true}));
+    await wait(() => !photoIsSaving(shared, "tags") && tagsOf(shared).length === 5, "fifth card tag");
+    check("All five tags wrap in the card and the input closes at capacity",
+      cardTags().querySelector(".tag-count").textContent === "5/5" && !cardTags().querySelector("input") &&
+      cardTags().querySelectorAll(".tg").length === 5 && cardTags().scrollWidth <= cardTags().clientWidth + 1);
+    const tagCell = sharedRow.querySelector(".c-tags");
+    check("The complete list is available on hover", tagCell.title === fiveTags.join(" "));
+    if (innerWidth > 760){
+      tagCell.style.width = "85px";
+      await wait(() => tagCell.querySelector(".tag-more")?.textContent === "+2", "two hidden tags");
+      check("Compact tags show complete names and count only hidden tags", tagCell.firstElementChild.textContent === "aa bb cc");
+      tagCell.style.width = "600px";
+      await wait(() => tagCell.textContent === tagCell.title, "all tags fit on resize");
+      tagCell.style.width = "";
+    }
+    cardTags().querySelector(".tg button").click();
+    await wait(() => !photoIsSaving(shared, "tags") && cardTags().querySelector("input"), "free fifth slot");
+    await saveTags(shared, ["sharedqa"]);
     await saveComment(shared, "Shared   comment");
     releaseStaleStrip(); await staleStrip;
     check("An older photo response preserves the saved rating, tags and comment",
@@ -836,6 +1058,240 @@ SCRIPT = r"""
       new Set(listItems.map(it => it.camera)).size === 2 &&
       listItems.every(it => ["Camera 01","Camera 02"].includes(it.camera)) &&
       new URL($("pathsCsv").href).searchParams.getAll("camera").length === 2);
+    $("depthXY").click();
+    await wait(() => !ctl.indepth, "filtered XY plot");
+    check("XY preserves filters, closes Selection and explains missing image measurements",
+      !$("depthXYControls").hidden && $("depthResults").hidden && !sharedPanel.getClientRects().length &&
+      $("depthPlot").hidden && $("depthStatus").textContent.includes("Analyse images") &&
+      depthOption("year", "2020").checked && depthOption("camera", "Camera 02").checked);
+    $("depthClear").click();
+    const plotReady = () => !$("depthPlot").hidden && !ctl.indepth;
+    await wait(plotReady, "brightness and sharpness plot");
+    const xyCanvas = $("depthCanvas");
+    check("XY defaults to brightness and sharpness with an adjustable mean trend",
+      $("depthXYX").value === "brightness" && $("depthXYY").value === "sharpness" &&
+      $("depthXYX").options.length === 11 && $("depthTrend").value === "mean" &&
+      $("depthStatus").textContent.startsWith("3 photos") && $("depthTrendInfo").textContent.includes("Too few") &&
+      xyCanvas.width && document.documentElement.scrollWidth <= innerWidth);
+    const testScale = xyScale("brightness",0,1,false);
+    const testPairs = [[0,0],[.29,10],[.29,20],[.29,90],[1,1]];
+    const means = xyTrend(testPairs, testScale, 100, false).bins;
+    const medians = xyTrend(testPairs, testScale, 100, true).bins;
+    check("Trend includes both endpoints and respects decimal boundaries, duplicates and median",
+      means.map(b => b.index).join() === "0,29,99" && means[1].n === 3 && means[1].y === 40 &&
+      medians[1].y === 20 && xyTrend([[.4,2],[.4,4]], testScale, 100, true).bins[0].y === 3);
+    heatRequests = 0;
+    window.fetch = (url, options) => {
+      if (String(url).startsWith("/api/indepth/")) heatRequests++;
+      return fetchAPI(url, options);
+    };
+    change("depthMinXY", 1);
+    change("depthTrend", "median");
+    change("depthBins", "500");
+    check("Trend settings are local and produce a visible series",
+      !heatRequests && $("depthTrendInfo").textContent === "Median · 0.2% intervals");
+    const xyPixels = xyCanvas.getContext("2d").getImageData(0,0,xyCanvas.width,xyCanvas.height).data;
+    const dot = xyPixels.findIndex((v,i) => i%4 === 0 && v === 255 && xyPixels[i+1] === 183 && xyPixels[i+2] === 68)/4;
+    const xyRect = xyCanvas.getBoundingClientRect();
+    xyCanvas.dispatchEvent(new PointerEvent("pointermove", {
+      clientX:xyRect.left + dot%xyCanvas.width, clientY:xyRect.top + Math.floor(dot/xyCanvas.width)}));
+    check("Hover reports the actual bin and sample size", dot >= 0 && !$("depthTip").hidden &&
+      $("depthTip").textContent.includes("Median") && $("depthTip").textContent.includes("photo"));
+    change("depthTrend", "off");
+    check("Points alone hide the trend and discard its tooltip", $("depthTip").hidden &&
+      $("depthTrendInfo").hidden && $("depthBins").disabled && !heatRequests);
+    const zoomFactor = axis => $("depth"+axis+"Factor").textContent;
+    const xyWheel = (px,py) => {
+      const box = xyCanvas.getBoundingClientRect();
+      xyCanvas.dispatchEvent(new WheelEvent("wheel", {clientX:box.left+px, clientY:box.top+py, deltaY:-100}));
+    };
+    $("depthXIn").click();
+    await wait(() => zoomFactor("X") === "X 2×", "independent horizontal zoom");
+    check("X zoom keeps the Y scale and stays local", zoomFactor("Y") === "Y 1×" &&
+      !$("depthFit").disabled && !heatRequests);
+    xyWheel(10,xyCanvas.clientHeight/2);
+    await wait(() => zoomFactor("Y") === "Y 1.25×", "wheel on Y scale");
+    check("Wheel on one axis only magnifies that axis", zoomFactor("X") === "X 2×" && !heatRequests);
+    $("depthFit").click();
+    await wait(() => $("depthFit").disabled, "reset zoom");
+    xyWheel(xyCanvas.clientWidth/2,xyCanvas.clientHeight/2);
+    await wait(() => zoomFactor("X") === "X 1.25×" && zoomFactor("Y") === "Y 1.25×", "wheel inside plot");
+    check("Zoom does not change trend settings or fetch photos", $("depthTrend").value === "off" &&
+      $("depthBins").value === "500" && !heatRequests);
+    const scaleWindow = xyScale("brightness",0,1,false,.25,2);
+    const logWindow = xyScale("iso",100,10000,true,.5,2);
+    check("Zoom maps the selected linear and logarithmic ranges onto the full canvas",
+      scaleWindow.position(.25) === 0 && scaleWindow.position(.75) === 1 &&
+      logWindow.position(1000) === 0 && logWindow.position(10000) === 1 &&
+      logWindow.ticks(8).every(t => t >= 1000 && t <= 10000));
+    window.fetch = fetchAPI;
+    change("depthXYZ","focal");
+    await wait(plotReady, "Z colour");
+    check("Z keeps zoom and shows a colour scale in the original units",
+      !$("depthZLegend").hidden && $("depthXYZ").options.length === 15 &&
+      $("depthZLow").textContent === "28.99 mm" && $("depthZHigh").textContent === "35.9 mm" &&
+      zoomFactor("X") === "X 1.25×" && document.documentElement.scrollWidth <= innerWidth);
+    $("depthFit").click();
+    await wait(() => $("depthFit").disabled, "full XY range with Z");
+    const xyzBox = xyCanvas.getBoundingClientRect();
+    xyCanvas.dispatchEvent(new PointerEvent("pointermove", {
+      clientX:xyzBox.left + 48 + .4231*(xyzBox.width-72), clientY:xyzBox.top+40}));
+    check("Coincident photos report their mean Z", !$("depthTip").hidden &&
+      $("depthTip").textContent.includes("28.995 mm (mean of 2)"));
+    change("depthTrend","median");
+    xyCanvas.dispatchEvent(new PointerEvent("pointermove", {
+      clientX:xyzBox.left + 48 + .4231*(xyzBox.width-72), clientY:xyzBox.top+40}));
+    check("The trend keeps its full sample and does not obscure point colour details",
+      $("depthTip").textContent.includes("3 photos") && $("depthTip").textContent.includes("28.995 mm"));
+    change("depthXYZ","exposure");
+    await wait(plotReady, "unmeasured colour");
+    check("Missing Z values keep all plotted photos", $("depthZMissing").textContent === "3 missing Z" &&
+      $("depthZRamp").hidden && $("depthZRange").hidden && $("depthStatus").textContent.startsWith("3 photos"));
+    // Synthetic events do not register a physical pointer for setPointerCapture.
+    const xyDrag = (from, to, {shiftKey=false, cancel=false}={}) => {
+      const box = xyCanvas.getBoundingClientRect();
+      const event = (type, [u,v]) => xyCanvas.dispatchEvent(new PointerEvent(type, {
+        pointerId:71, pointerType:"mouse", button:0, isPrimary:true, shiftKey,
+        clientX:box.left+48+u*(box.width-72), clientY:box.top+40+v*(box.height-94)}));
+      xyCanvas.setPointerCapture = () => {};
+      try {
+        event("pointerdown",from);
+        event("pointermove",to);
+        if (cancel) document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}));
+        event("pointerup",to);
+      } finally { delete xyCanvas.setPointerCapture; }
+    };
+    const areaReady = () => !$("depthChosen").hidden && !ctl.selection && !ctl.random;
+    xyDrag([.6,.4],[.3,-.03]);
+    await wait(areaReady, "reverse XY drag");
+    const areaURL = new URL($("pathsCsv").href);
+    check("Rectangle opens Selection with overlapping points on the edge and missing Z",
+      !$("depthArea").hidden && state.listTotal === 2 && listItems.every(p => [25,26].includes(p.id)) &&
+      areaURL.searchParams.has("xy_rect") && !areaURL.searchParams.has("cell") &&
+      sharedPanel.getClientRects().length && $("depthCellName").textContent.includes("Brightness"));
+    const areaCSV = await fetchAPI(areaURL).then(r => r.text());
+    check("Path export covers exactly the two selected photos",
+      areaCSV.trim().split(/\r?\n/).length === 3 && listItems.every(p => areaCSV.includes(p.path)));
+    let colourRequests = 0;
+    window.fetch = (url, options) => {
+      if (String(url).startsWith("/api/indepth/xy?")){
+        colourRequests++;
+        if (new URL(url,location.href).searchParams.get("z") === "iso"){
+          return Promise.resolve(Response.json({points:[[.4231,55,100],[.4231,55,800],[.4231,23,32000]], skipped:0}));
+        }
+      }
+      return fetchAPI(url, options);
+    };
+    change("depthXYZ","iso");
+    await wait(plotReady, "ISO colour outlier");
+    check("Z defaults to the full range including the outlier",
+      !$("depthZRange").hidden && $("depthZMin").placeholder === "100" && $("depthZHigh").textContent === "32000");
+    change("depthTrend","off");
+    const colourSample = y => [...xyCanvas.getContext("2d").getImageData(
+      Math.round(48+.4231*(xyCanvas.width-72)),y,1,1).data];
+    const originalColour = colourSample(40);
+    change("depthZMax","3200");
+    check("A manual Z maximum spreads the other colours without filtering photos",
+      $("depthZLow").textContent === "100" && $("depthZHigh").textContent === "3200" &&
+      colourSample(40).join() !== originalColour.join() && $("depthStatus").textContent.startsWith("3 photos") &&
+      !$("depthArea").hidden && $("pathsCsv").href === areaURL.href);
+    const isoBox = xyCanvas.getBoundingClientRect();
+    xyCanvas.dispatchEvent(new PointerEvent("pointermove", {
+      clientX:isoBox.left+48+.4231*(isoBox.width-72), clientY:isoBox.bottom-54}));
+    check("Clipped points retain their original ISO in the tooltip",
+      $("depthTip").textContent.includes("ISO 32000") && colourSample(xyCanvas.height-54)[0] > 240);
+    change("depthZMin","500");
+    change("depthXYZLog",true);
+    check("Manual limits also work on logarithmic colour scales",
+      $("depthZName").textContent.includes("(log)") && $("depthZLow").textContent === "500" &&
+      $("depthZHigh").textContent === "3200");
+    change("depthZMin","0");
+    check("Invalid logarithmic limits keep the last valid colours",
+      !$("depthZError").hidden && $("depthZLow").textContent === "500");
+    change("depthZMin","3500");
+    check("Reversed limits show a warning", !$("depthZError").hidden && $("depthZHigh").textContent === "3200");
+    $("depthZAuto").click();
+    check("Auto restores both limits locally without reloading the plot",
+      $("depthZError").hidden && !$("depthZMin").value && !$("depthZMax").value &&
+      $("depthZLow").textContent === "100" && $("depthZHigh").textContent === "32000" && colourRequests === 1);
+    change("depthZMax","1600");
+    window.fetch = fetchAPI;
+    change("depthXYZ","brightness");
+    await wait(plotReady, "brightness colour range");
+    check("Changing Z clears the old limits and displays percentages",
+      !$("depthZMax").value && $("depthZUnit").textContent === "%" && $("depthZLow").textContent === "42.31%");
+    change("depthZMax","80");
+    check("Brightness limits use percent units", $("depthZHigh").textContent === "80%" &&
+      document.documentElement.scrollWidth <= innerWidth);
+    change("depthXYZ","time_of_day");
+    await wait(plotReady, "time of day colours");
+    check("Time of day uses the camera clock and second precision", $("depthZMin").type === "time" &&
+      $("depthZLow").textContent === "00:59:22" && $("depthZHigh").textContent === "12:00:00");
+    change("depthZMin","01:00");
+    change("depthZMax","06:30:45");
+    check("Time limits work independently of the dates", $("depthZLow").textContent === "01:00:00" &&
+      $("depthZHigh").textContent === "06:30:45" && !$("depthArea").hidden);
+    change("depthXYZ","taken");
+    await wait(plotReady, "chronological colours");
+    check("Capture date and time keeps the recorded wall clock and resets Z limits",
+      $("depthZMin").type === "datetime-local" && !$("depthZMin").value &&
+      $("depthZLow").textContent === "2020-01-03 00:59:22");
+    change("depthZMax","2020-01-03T08:30:15");
+    check("Chronological limits do not change Selection", $("depthZHigh").textContent === "2020-01-03 08:30:15" &&
+      $("pathsCsv").href === areaURL.href && document.documentElement.scrollWidth <= innerWidth);
+    change("depthXYZ","color");
+    await wait(plotReady, "dominant colour");
+    check("Dominant colour uses the original opaque RGB without a numeric scale",
+      $("depthZRange").hidden && $("depthZRamp").hidden && $("depthXYZLog").parentElement.hidden &&
+      colourSample(xyCanvas.height-54).join() === "131,97,71,255" && $("pathsCsv").href === areaURL.href);
+    const swatchBox = xyCanvas.getBoundingClientRect();
+    xyCanvas.dispatchEvent(new PointerEvent("pointermove", {
+      clientX:swatchBox.left+48+.4231*(swatchBox.width-72), clientY:swatchBox.top+40}));
+    check("Overlapping points show one real swatch and its matching tooltip",
+      $("depthTip").textContent.includes("2 photos at this pixel") &&
+      [["131,97,71,255","#836147"], ["104,118,91,255","#68765b"]].some(([rgba,hex]) =>
+        colourSample(40).join() === rgba && $("depthTip").textContent.includes(hex)));
+    change("depthXYZ","");
+    await wait(plotReady, "colour off");
+    check("Turning off Z restores density display and preserves Selection",
+      $("depthZLegend").hidden && !$("depthPhotoKey").hidden && !$("depthArea").hidden &&
+      $("pathsCsv").href === areaURL.href);
+    $("depthXIn").click();
+    await wait(() => zoomFactor("X") === "X 2×", "zoom with Selection");
+    xyDrag([.15,.5],[.55,.9], {shiftKey:true, cancel:true});
+    check("Cancelling a replacement keeps the original rectangle",
+      !$("depthArea").hidden && $("pathsCsv").href === areaURL.href);
+    $("depthSelectArea").click();
+    xyDrag([.25,.7],[.55,1.02]);
+    await wait(areaReady, "zoomed XY Selection");
+    check("Select area uses zoomed coordinates", state.listTotal === 1 && listItems[0].id === 27 &&
+      $("depthSelectArea").getAttribute("aria-pressed") === "false");
+    $("depthClose").click();
+    check("Closing Selection removes the outline but keeps zoom",
+      $("depthArea").hidden && !sharedPanel.getClientRects().length && zoomFactor("X") === "X 2×");
+    xyDrag([.25,-.01],[.55,.3], {shiftKey:true});
+    await wait(areaReady, "Shift-drag Selection");
+    check("Shift-drag selects without moving the zoomed plot", state.listTotal === 2);
+    change("depthXYX", "iso");
+    await wait(plotReady, "constant ISO");
+    check("Changing XY axes clears Selection", $("depthArea").hidden && $("depthChosen").hidden);
+    change("depthXYXLog", true);
+    xyDrag([.35,.8],[.65,1.02]);
+    await wait(areaReady, "log XY Selection");
+    const logRect = JSON.parse(new URL($("pathsCsv").href).searchParams.get("xy_rect"));
+    check("Logarithmic Selection uses original ISO values",
+      state.listTotal === 1 && listItems[0].id === 27 && logRect[0] < 400 && logRect[1] > 400);
+    change("depthTrend", "mean");
+    $("depthXYSwap").click();
+    await wait(plotReady, "swapped XY axes");
+    check("Swapping keeps log scale with ISO", $("depthXYY").value === "iso" &&
+      $("depthXYYLog").checked && $("depthXYX").value === "sharpness");
+    depthOption("year", "2020").click();
+    $("depthHeatmap").click();
+    await wait(() => heatCell() && !ctl.indepth, "return to filtered heatmap");
+    check("Switching modes during an XY request restores heatmap axes and shared filters",
+      $("depthPlot").hidden && $("depthXYControls").hidden && $("depthX").value === "iso" &&
+      $("depthY").value === "year" && depthOption("year", "2020").checked);
     $("depthClear").click();
     await wait(() => heatCell() && !ctl.indepth, "clear heatmap filters");
     check("Clear preserves axes, grouping and metric", $("depthClear").disabled && $("depthClear").getClientRects().length &&
@@ -856,6 +1312,70 @@ SCRIPT = r"""
     $("depthReset").click();
     check("Reset clears filters, heatmap and Selection", !$("depthFilters").querySelector(":checked") &&
       $("depthResults").hidden && !sharedPanel.getClientRects().length);
+    $("depthXY").click();
+    await wait(plotReady, "XY reset");
+    check("Reset restores XY defaults", $("depthXYX").value === "brightness" &&
+      $("depthXYY").value === "sharpness" && $("depthMinXY").value === "10");
+    change("depthXYZ","focal");
+    await wait(plotReady, "XY with focal length");
+    const cloud = $("depth3DCanvas");
+    const cloudReady = () => !$("depth3DPlot").hidden && cloud.width && !ctl.indepth;
+    $("depth3D").click();
+    await wait(cloudReady, "3D plot");
+    check("3D inherits XYZ and keeps time axes separate from dominant colour",
+      $("depthPlot").hidden && $("depth3DX").value === "brightness" &&
+      $("depth3DY").value === "sharpness" && $("depth3DZ").value === "focal" &&
+      $("depth3DZ").options.length === 13 && $("depth3DZ").querySelector('[value="brightness"]').disabled &&
+      $("depthStatus").textContent.startsWith("3 photos") && document.documentElement.scrollWidth <= innerWidth);
+    heatRequests = 0;
+    window.fetch = (url, options) => {
+      if (String(url).startsWith("/api/indepth/")) heatRequests++;
+      return fetchAPI(url, options);
+    };
+    const originalCloud = cloud.toDataURL();
+    const cloudBox = cloud.getBoundingClientRect();
+    const cloudPointer = (type,x,y) => cloud.dispatchEvent(new PointerEvent(type,{
+      pointerId:72, pointerType:"mouse", button:0, clientX:cloudBox.left+x, clientY:cloudBox.top+y}));
+    cloud.setPointerCapture = () => {};
+    try {
+      cloudPointer("pointerdown",60,80);
+      cloudPointer("pointermove",120,110);
+      cloudPointer("pointerup",120,110);
+    } finally { delete cloud.setPointerCapture; }
+    await new Promise(requestAnimationFrame);
+    check("Dragging rotates the 3D projection", cloud.toDataURL() !== originalCloud);
+    $("depth3DIn").click();
+    $("depth3DXZ").click();
+    await wait(() => $("depth3DFactor").textContent === "125%", "3D zoom");
+    check("3D preset preserves zoom", $("depth3DXZ").getAttribute("aria-pressed") === "true");
+    $("depth3DReset").click();
+    await new Promise(requestAnimationFrame);
+    check("Reset view restores the original 3D projection", cloud.toDataURL() === originalCloud);
+    change("depth3DColour","color");
+    await new Promise(requestAnimationFrame);
+    const cloudPixels = cloud.getContext("2d").getImageData(0,0,cloud.width,cloud.height).data;
+    const cloudDot = cloudPixels.findIndex((v,i) =>
+      i%4 === 0 && v === 131 && cloudPixels[i+1] === 97 && cloudPixels[i+2] === 71)/4;
+    cloudPointer("pointermove",cloudDot%cloud.width,Math.floor(cloudDot/cloud.width));
+    check("3D view and colour changes are local and hover shows XYZ and the actual swatch",
+      !heatRequests && cloudDot >= 0 && !$("depthTip").hidden && $("depth3DRamp").hidden &&
+      ["42.31%", "Sharpness", "mm", "#836147"].every(s => $("depthTip").textContent.includes(s)));
+    window.fetch = fetchAPI;
+    change("depth3DZ","exposure");
+    await wait(() => !ctl.indepth, "missing 3D data");
+    check("3D requires all three values", $("depth3DPlot").hidden && $("depth3DTools").hidden &&
+      $("depthStatus").textContent.includes("No complete XYZ"));
+    change("depth3DZ","taken");
+    await wait(cloudReady, "3D capture time");
+    depthOption("year", "2020").click();
+    await wait(() => !ctl.indepth, "filtered 3D plot");
+    check("Filtering 3D keeps axes and colours", depthOption("year","2020").checked &&
+      $("depth3DZ").value === "taken" && $("depth3DColour").value === "color");
+    $("depthReset").click();
+    await wait(cloudReady, "reset 3D plot");
+    check("Reset restores the 3D defaults", $("depth3DZ").value === "iso" &&
+      $("depth3DColour").value === "z" && $("depthClear").disabled);
+    $("depthHeatmap").click();
     $("pageTasks").click();
     await wait(() => $("ratingChoices").childElementCount && !$("downloadPaths").matches('[aria-disabled="true"]') &&
       !ctl.selection && listItems.length, "Tasks Selection");
@@ -868,8 +1388,9 @@ SCRIPT = r"""
       (innerWidth > 1000 ? Math.abs(filtersBox.height - taskBox.height) < 1 &&
         taskBox.right <= tasksSelection.left && filtersBox.top === tasksSelection.top : tasksSelection.top >= taskBox.bottom) &&
       $("sortDir").textContent === "↓" && !new URLSearchParams(listPhotoQuery).has("camera"));
-    const taskFilterLabels = ["ratingFilter", "tagsFilter", "extraType", "centreFilter", "edgeFilter",
-      "colorFilter", "contrastFilter"].map(id => ($(id).querySelector("summary") || $(id)).getBoundingClientRect());
+    const taskFilterLabels = ["ratingFilter", "tagsFilter", "timeType", "extraType", "centreFilter", "edgeFilter",
+      "focusFilter", "colorFilter", "colorCenterFilter", "contrastFilter"]
+      .map(id => ($(id).querySelector("summary") || $(id)).getBoundingClientRect());
     const selectedFilter = id => $(id).querySelector(".filter-selected");
     check("Tasks filter rows stack vertically and hide empty selections",
       taskFilterLabels.every((box, i) => i === 0 || box.top >= taskFilterLabels[i - 1].bottom) &&
@@ -880,6 +1401,40 @@ SCRIPT = r"""
       taskRatings.length === 2 && !selectedFilter("ratingFilter").hidden &&
       selectedFilter("ratingFilter").textContent === taskRatings.map(input => input.parentElement.textContent).join(", "));
     taskRatings.forEach(input => input.click());
+    $("tagsFilter").open = true;
+    $("taskUntagged").click();
+    await wait(() => !ctl.selection && listItems.length && listItems.every(it => !it.tags), "untagged photos");
+    check("Tasks filters photos without tags", selectedFilter("tagsFilter").textContent === "No tags" &&
+      new URL($("downloadPaths").href).searchParams.get("tag") === NONE);
+    $("resetFilters").click();
+    check("Time and Extra filters have separate choices", !$("taskUntagged").checked &&
+      [...$("timeType").options].map(option => option.value).join() === ",year,month,hour" &&
+      !$("extraType").querySelector('[value="year"]') &&
+      ["iso", "exposure", "focal", "focal35"].every(key => $("extraType").querySelector('[value="' + key + '"]')));
+    const chooseTaskOption = async (group, field, label) => {
+      change(group + "Type", field);
+      $(group + "Filter").open = true;
+      const option = () => [...$(group + "Choices").children].find(item => item.textContent.startsWith(label));
+      await wait(option, "Tasks option " + field);
+      option().click();
+    };
+    $("colorChoices").querySelector('input[value="red"]').click();
+    $("colorCenterChoices").querySelector('input[value="blue"]').click();
+    $("focusChoices").querySelector('input[value="centre sharper"]').click();
+    await chooseTaskOption("time", "month", "January");
+    await chooseTaskOption("extra", "iso", "ISO 250");
+    await wait(() => !ctl.selection && listItems.length === 1 && listItems[0].id === 2003, "combined Tasks filters");
+    const combined = new URL($("downloadPaths").href).searchParams;
+    check("Both colour filters, Focus, time and ISO are used together in Tasks",
+      combined.get("color") === "red" && combined.get("color_center") === "blue" &&
+      combined.get("focus") === "centre sharper" && combined.get("time_value") === "1" &&
+      combined.get("extra_value") === "250-500" && selectedFilter("timeFilter").textContent === "January");
+    await chooseTaskOption("extra", "exposure", "1/125");
+    check("Changing the Extra filter preserves the time selection",
+      tasksPage.params().get("time_type") === "month" && tasksPage.params().get("extra_value") === "0.008-0.0167");
+    $("resetFilters").click();
+    check("Reset clears both option filters and colour and focus selections", !tasksPage.params().size &&
+      $("timeFilter").hidden && $("extraFilter").hidden && !$("taskFilters").querySelector("input:checked"));
     const [taskCentreMin, taskCentreMax] = $("centreFilter").querySelectorAll('input[type="range"]');
     const [taskEdgeMin, taskEdgeMax] = $("edgeFilter").querySelectorAll('input[type="range"]');
     check("Both Tasks sharpness scales run from 0 to 100",
@@ -948,6 +1503,62 @@ SCRIPT = r"""
       state.shown?.folder === "bulk" && $("detail").querySelector(".notebox textarea") &&
       $("detail").querySelector(".path").textContent === state.shown.path);
     closeDetail();
+    const chooseTaskTag = async tag => {
+      $("taskTagMenu").open = true;
+      const option = () => [...$("taskTagChoices").children].find(item => item.textContent === tag);
+      await wait(option, "existing task tag " + tag);
+      option().click();
+      await wait(() => !$("runTagTask").disabled, "tag task preview");
+    };
+    change("taskType", "add");
+    check("Tag tasks hide export controls and require a tag", $("downloadPaths").hidden &&
+      $("includeRaw").parentElement.hidden && $("runTagTask").disabled);
+    await chooseTaskTag("kids");
+    check("Tag task counts the whole filtered folder", $("taskTagPreview").textContent.includes("40 of 40"));
+    $("runTagTask").click();
+    await wait(() => !$("undoTagTask").hidden && !ctl.selection && listItems.length === 40 &&
+      listItems.every(it => it.tags === "base,kids"), "added task tags");
+    check("Add tags reports actual changes", $("taskTagMessage").textContent.includes("40 photos"));
+    $("undoTagTask").click();
+    await wait(() => $("undoTagTask").hidden && !ctl.selection && listItems.length === 40 &&
+      listItems.every(it => it.tags === "base"), "undone task tags");
+    const typeTaskTag = value => {
+      $("taskTagSearch").value = value;
+      $("taskTagSearch").dispatchEvent(new Event("input", {bubbles:true}));
+    };
+    $("taskTagMenu").open = true;
+    typeTaskTag("two words");
+    check("Add tags validates new names", $("useTaskTag").disabled && $("taskTagRule").textContent);
+    typeTaskTag("ЛЕТО_МОРЕ-2026");
+    $("taskTagSearch").dispatchEvent(new KeyboardEvent("keydown", {key:"Enter", bubbles:true}));
+    await wait(() => !$("runTagTask").disabled, "new task tag preview");
+    check("Entering a new tag previews it before saving", selectedFilter("taskTagMenu").textContent === "лето_море-2026" &&
+      listItems.every(it => it.tags === "base"));
+    $("taskTagMenu").open = true;
+    typeTaskTag("Лето_Море-2026");
+    check("Editing the tag disables the previous preview", $("runTagTask").disabled && !$("useTaskTag").disabled);
+    $("useTaskTag").click();
+    await wait(() => !$("runTagTask").disabled, "new task tag chosen with button");
+    $("runTagTask").click();
+    await wait(() => !$("undoTagTask").hidden && !ctl.selection && listItems.length === 40 &&
+      listItems.every(it => it.tags === "base,лето_море-2026"), "created new task tag");
+    change("taskType", "remove");
+    check("Remove tags only accepts existing tags", $("useTaskTag").hidden);
+    await chooseTaskTag("лето_море-2026");
+    $("undoTagTask").click();
+    await wait(() => $("undoTagTask").hidden && !ctl.selection && listItems.length === 40 &&
+      listItems.every(it => it.tags === "base"), "undone new task tag");
+    await chooseTaskTag("base");
+    $("runTagTask").click();
+    await wait(() => !$("undoTagTask").hidden && !ctl.selection && !listItems.length, "removed filter tag");
+    check("Undo stays available when the selection empties", $("taskTagMessage").textContent.includes("Removed") &&
+      $("taskTagMessage").textContent.includes("40 photos") && !$("undoTagTask").disabled);
+    $("undoTagTask").click();
+    await wait(() => $("undoTagTask").hidden && !ctl.selection && listItems.length === 40 &&
+      listItems.every(it => it.tags === "base"), "restored filter tag");
+    change("taskType", "export");
+    check("Export returns with its RAW preference", !$("downloadPaths").hidden && $("includeRaw").checked &&
+      $("taskTagControls").hidden && $("taskTagMessage").textContent.includes("Undone"));
     $("resetFilters").click();
     check("Reset hides every selected value in Tasks",
       [...$("taskFilters").querySelectorAll(".filter-selected")].every(value => value.hidden) &&
@@ -1530,8 +2141,9 @@ SCRIPT = r"""
       dialogRect.top >= 0 && dialogRect.bottom <= innerHeight && $("timelineBulk").scrollWidth <= $("timelineBulk").clientWidth);
     $("timelineBulkSearch").value = "bad tag";
     $("timelineBulkSearch").dispatchEvent(new Event("input")); $("timelineBulkAdd").click();
-    check("Invalid bulk tags are explained", !timelineBulk.selected.length && $("timelineBulkStatus").textContent.includes("letters and digits"));
-    addTimelineBulkTag("cancelled"); await wait(() => timelineBulk.preview, "cancel preview");
+    check("Invalid bulk tags are explained", !timelineBulk.selected.length && $("timelineBulkStatus").textContent.includes("underscores (_) or hyphens (-)"));
+    addTimelineBulkTag("Cancel_Test-1"); await wait(() => timelineBulk.preview, "cancel preview");
+    check("Timeline accepts both tag separators", timelineBulk.selected[0] === "cancel_test-1");
     $("timelineBulkCancel").click();
     const bulkRecords = async () => (await fetch("/api/timeline/day?day=2019-01-01&rating_mode=all&unrated=1&limit=500").then(r => r.json())).items;
     check("Cancel leaves the whole day unchanged", !$("timelineBulk").open &&
@@ -1576,7 +2188,11 @@ SCRIPT = r"""
     $("timelineBulkOK").click(); await wait(() => !$("timelineBulk").open && !photoTimeline.updating.size, "unlimited bulk save"); await settled();
     row = await revealDay(photoTimeline.days.find(day => day.day === bulkDay.day));
     row.querySelector(".timeline-add-tags").click(); await wait(() => timelineBulk.preview, "capacity preview");
-    addTimelineBulkTag("third"); await wait(() => timelineBulk.preview, "capacity checked");
+    addTimelineBulkTag("third"); addTimelineBulkTag("fourth");
+    await wait(() => timelineBulk.preview, "five total tags");
+    check("Timeline permits five total tags and shows the count being added", !timelineBulk.preview.conflicts &&
+      !$("timelineBulkOK").disabled && $("timelineBulkCount").textContent === "2/5");
+    addTimelineBulkTag("fifth"); await wait(() => timelineBulk.preview, "capacity checked");
     check("Bulk tag capacity conflict blocks the entire operation", timelineBulk.preview.conflicts === 24 &&
       $("timelineBulkOK").disabled && $("timelineBulkStatus").textContent.includes("No photos will be changed"));
     $("timelineBulkCancel").click();
@@ -3267,9 +3883,11 @@ def main():
             con.execute("UPDATE photos SET width=CASE WHEN id%3=0 THEN 800 ELSE 1200 END, "
                         "height=CASE WHEN id%3=1 THEN 1800 ELSE 800 END")
             con.execute("UPDATE photos SET sharp_center=55, sharp_edge=12 WHERE id IN (25, 26)")
-            con.execute("UPDATE photos SET sharp_center=43.25, sharp_edge=18 WHERE id=2003")
+            con.execute("UPDATE photos SET sharp_center=43.25, sharp_edge=18, exposure=.008, "
+                        "color='red', color_share=.8, color_center='blue', color_center_share=.7 WHERE id=2003")
             con.execute("UPDATE photos SET sharp_edge=0 WHERE id IN (27, 2002)")
             con.execute("UPDATE photos SET sharp_center=23 WHERE id=27")
+            con.execute("UPDATE photos SET brightness=.4231 WHERE id IN (25,26,27)")
             con.executemany("INSERT INTO photos(id,path,filename,ext,size,taken,year,month,ym,mark,camera,lens) "
                             "VALUES (?,?,?,'jpg',1000,?,2019,1,'2019-01',?,'Camera 00','Lens 00')",
                             [(3001+i, f"bulk/{i}.jpg", f"bulk-{i}.jpg", f"2019-01-01 12:00:{i:02d}",

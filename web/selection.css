@@ -115,7 +115,8 @@
 /* Tags in the list are read-only, and in the same yellow the rating uses: both
    are things you put there yourself, and that is worth seeing at a glance while
    working down a list the rest of which came out of the files. */
-.lrow .c-tags{font-size:11.5px;color:var(--safelight)}
+.lrow .c-tags{display:flex;align-items:baseline;font-size:11.5px;color:var(--safelight)}
+.lrow .tag-more{flex:none;padding-left:4px;color:var(--paper)}
 /* The same yellow for the same reason. The icon follows the name, and the name
    is a box of its own inside the cell so that it is the name the ellipsis
    clips: with both in one run of text, a long name would push the icon out of

@@ -4,24 +4,30 @@
 const tasksPage = (() => {
   const byId = id => document.getElementById(id);
   const filters = byId("taskFilters");
-  const menus = [...filters.querySelectorAll("details")];
+  const taskType = byId("taskType"), targetMenu = byId("taskTagMenu"), targetSearch = byId("taskTagSearch");
+  const useTag = byId("useTaskTag"), tagRule = byId("taskTagRule");
+  const run = byId("runTagTask"), undo = byId("undoTagTask"), previewText = byId("taskTagPreview");
+  const menus = [...filters.querySelectorAll("details"), targetMenu];
   const tagMenu = byId("tagsFilter"), tagSearch = byId("tagSearch"), tagChoices = byId("tagChoices");
-  const extraMenu = byId("extraFilter"), extraType = byId("extraType"), extraSearch = byId("extraSearch");
-  const extraChoices = byId("extraChoices"), extraMore = byId("extraMore");
+  const untagged = byId("taskUntagged");
+  const optionFilters = ["time", "extra"].map(createOptionFilter);
   const download = byId("downloadPaths"), includeRaw = byId("includeRaw");
   const folderFilter = byId("taskFolderFilter");
   const tags = new Set();
   const ranges = [...filters.querySelectorAll(".sharpness-filter")]
     .map(menu => ({menu, control:createNumericSharpnessRange(menu)}));
   const categories = [
-    {key:"rating", menu:byId("ratingFilter"), choices:byId("ratingChoices")},
-    {key:"color", menu:byId("colorFilter"), choices:byId("colorChoices")},
-    {key:"contrast", menu:byId("contrastFilter"), choices:byId("contrastChoices")},
+    {key:"rating", items:"ratings", menu:byId("ratingFilter"), choices:byId("ratingChoices")},
+    {key:"color", items:"colors", menu:byId("colorFilter"), choices:byId("colorChoices")},
+    {key:"color_center", items:"colors", menu:byId("colorCenterFilter"), choices:byId("colorCenterChoices")},
+    {key:"focus", items:"focus", menu:byId("focusFilter"), choices:byId("focusChoices")},
+    {key:"contrast", items:"contrast", menu:byId("contrastFilter"), choices:byId("contrastChoices")},
   ];
   const number = new Intl.NumberFormat();
-  let config, configRequest, extraValue = "", extraNext = null, folder = "";
-  let tagsRequest, extraRequest, tagsTimer, extraTimer, selectionTimer;
+  let config, configRequest, folder = "";
+  let tagsRequest, tagsTimer, selectionTimer;
   let activeQuery = "", hasMatches = false;
+  let targetTag = "", preview, previewRequest, lastChange, saving = false;
 
   async function getJSON(path, params, signal){
     const query = params ? "?" + params : "";
@@ -61,8 +67,9 @@ const tasksPage = (() => {
       for (const input of checked) params.append(group.key, input.value);
       showFilterSelection(group.menu, checked.map(input => input.parentElement.textContent).join(", "));
     }
+    if (untagged.checked) params.append("tag", NONE);
     for (const tag of tags) params.append("tag", tag);
-    showFilterSelection(tagMenu, [...tags].join(", "));
+    showFilterSelection(tagMenu, (untagged.checked ? ["No tags", ...tags] : [...tags]).join(", "));
     for (const {menu, control} of ranges){
       const range = control.selection();
       showFilterSelection(menu, range?.label);
@@ -71,10 +78,7 @@ const tasksPage = (() => {
         params.set(menu.dataset.key + "_max", range.max);
       }
     }
-    if (extraType.value && extraValue){
-      params.set("extra_type", extraType.value);
-      params.set("extra_value", extraValue);
-    }
+    for (const group of optionFilters) group.append(params);
     if (folder) params.set("folder", folder);
     return params;
   }
@@ -101,13 +105,14 @@ const tasksPage = (() => {
     activeQuery = appendFilters().toString();
     hasMatches = false;
     showDownload(false);
+    previewTagTask();
     clearTimeout(selectionTimer);
     if (state.page === "tasks"){
       clearSelectionResults();
       selectionExport();
       selectionTimer = setTimeout(refreshSelection, 130);
     }
-    if (extraMenu.open) queueExtraOptions();
+    for (const group of optionFilters) group.refresh();
   }
 
   function setFolder(path, toggle){
@@ -118,92 +123,262 @@ const tasksPage = (() => {
     applyFilters();
   }
 
-  function queueTags(){
+  function queueTags(menu){
     clearTimeout(tagsTimer);
     tagsRequest?.abort();
-    tagsTimer = setTimeout(loadTags, 120);
+    if (menu === targetMenu) byId("taskTagChoices").replaceChildren();
+    tagsTimer = setTimeout(() => loadTags(menu), 120);
   }
 
-  async function loadTags(){
+  function taskChoice(label, selected, choose){
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "task-choice";
+    button.textContent = label;
+    button.setAttribute("aria-pressed", String(selected));
+    button.onclick = choose;
+    return button;
+  }
+
+  function setTargetTag(tag){
+    targetTag = tag;
+    targetSearch.value = tagRule.textContent = "";
+    useTag.disabled = true;
+    byId("taskTagChoices").replaceChildren();
+    showFilterSelection(targetMenu, tag);
+    targetMenu.open = false;
+    if (tag) targetMenu.querySelector("summary").focus();
+    previewTagTask();
+  }
+
+  async function loadTags(menu){
     const controller = tagsRequest = new AbortController();
-    const status = byId("tagStatus");
+    const target = menu === targetMenu;
+    const status = byId(target ? "taskTagStatus" : "tagStatus");
+    const choices = target ? byId("taskTagChoices") : tagChoices;
     status.textContent = "Loading tags…";
-    const query = tagSearch.value.trim();
+    const query = (target ? targetSearch : tagSearch).value.trim();
     const params = new URLSearchParams({limit:30, q:query});
     try {
       const {items} = await getJSON("/api/tags", params, controller.signal);
       if (controller.signal.aborted) return;
       const matches = new Set(items.map(item => item.tag));
-      tagChoices.replaceChildren();
-      for (const tag of [...tags].filter(tag => !matches.has(tag)).concat([...matches])){
-        tagChoices.append(makeCheckbox("tag", {k:tag, l:tag}, tags.has(tag)));
+      choices.replaceChildren();
+      if (target){
+        for (const tag of matches){
+          choices.append(taskChoice(tag, tag === targetTag, () => setTargetTag(tag)));
+        }
+      } else {
+        for (const tag of [...tags].filter(tag => !matches.has(tag)).concat([...matches])){
+          choices.append(makeCheckbox("tag", {k:tag, l:tag}, tags.has(tag)));
+        }
       }
       status.textContent = matches.size ? (matches.size === 30 ? "Search for more tags." : "") : "No matching tags.";
+      if (target && taskType.value === "add" && !matches.size)
+        status.textContent = query ? "" : "Type a new tag to get started.";
     } catch (error) {
       if (!controller.signal.aborted) status.textContent = "Could not load tags. Search or reopen to retry.";
     }
   }
 
-  function selectExtra(value, label){
-    extraValue = value;
-    showFilterSelection(extraMenu, value ? label : "");
+  taskType.onchange = () => {
+    const exporting = taskType.value === "export";
+    for (const el of [includeRaw.parentElement, download, byId("taskExportHint"), document.querySelector(".task-help")])
+      el.hidden = !exporting;
+    byId("taskTagControls").hidden = exporting;
+    useTag.hidden = taskType.value !== "add";
+    targetSearch.placeholder = useTag.hidden ? "Search existing tags" : "Search or type a new tag";
+    targetSearch.setAttribute("aria-label", targetSearch.placeholder);
+    setTargetTag("");
+  };
+
+  function skipped(data){
+    return data.full ? " " + number.format(data.full) + " skipped at the " + data.max_tags + "-tag limit." : "";
   }
 
-  function extraChoice(value, label, count){
-    const choice = document.createElement("button");
-    choice.type = "button";
-    choice.className = "task-choice";
-    choice.textContent = count === undefined ? label : label + " · " + number.format(count);
-    choice.setAttribute("aria-pressed", String(value === extraValue));
-    choice.onclick = () => {
-      selectExtra(value, label);
-      extraMenu.open = false;
-      extraMenu.querySelector("summary").focus();
-      applyFilters();
-    };
-    return choice;
-  }
-
-  function queueExtraOptions(){
-    clearTimeout(extraTimer);
-    extraRequest?.abort();
-    extraTimer = setTimeout(() => loadExtraOptions(0), 120);
-  }
-
-  async function loadExtraOptions(offset){
-    if (!extraType.value) return;
-    const controller = extraRequest = new AbortController();
-    const params = new URLSearchParams(activeQuery);
-    params.set("field", extraType.value);
-    params.set("q", extraSearch.value.trim());
-    params.set("offset", offset);
-    const status = byId("extraStatus");
-    status.textContent = "Loading options…";
-    if (!offset) extraChoices.replaceChildren(extraChoice("", "Any value"));
-    extraMore.hidden = true;
-    try {
-      const {items, next} = await getJSON("/api/tasks/options", params, controller.signal);
-      if (controller.signal.aborted) return;
-      for (const item of items) extraChoices.append(extraChoice(item.k, item.l, item.n));
-      extraNext = next;
-      status.textContent = !offset && !items.length ? "No matching options." : "";
-      extraMore.textContent = "More";
-      extraMore.hidden = next === null;
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      status.textContent = "Could not load options.";
-      extraNext = offset;
-      extraMore.textContent = "Try again";
-      extraMore.hidden = false;
+  async function previewTagTask(){
+    previewRequest?.abort();
+    preview = null;
+    run.disabled = true;
+    previewText.textContent = "";
+    if (taskType.value === "export" || saving || !targetTag) return;
+    if (!hasMatches){
+      previewText.textContent = "No matching photos.";
+      return;
     }
+    const params = new URLSearchParams(activeQuery);
+    params.set("operation", taskType.value);
+    params.set("target_tag", targetTag);
+    const url = "/api/tasks/tags?" + params;
+    const controller = previewRequest = new AbortController();
+    previewText.textContent = "Checking photos…";
+    try {
+      const data = await requestJSON(url, {signal:controller.signal});
+      if (controller.signal.aborted) return;
+      preview = {...data, url};
+      showFilterSelection(targetMenu, data.tag);
+      const photos = data.matched === 1 ? "photo" : "photos";
+      const scope = activeQuery ? "matching " + photos : photos + " in the entire archive";
+      previewText.textContent = number.format(data.changed) + " of " + number.format(data.matched) +
+        " " + scope + " will change." + skipped(data);
+      run.disabled = !data.changed;
+    } catch (error){
+      if (!controller.signal.aborted) previewText.textContent = requestMessage(error, "Could not check photos.");
+    }
+  }
+
+  function showTagResult(data, undone = false){
+    lastChange = undone ? null : data;
+    const verb = data.operation === "add" ? "Added" : "Removed";
+    byId("taskTagMessage").textContent = (undone ? "Undone. " : "") + verb + " “" + data.tag + "” " +
+      (data.operation === "add" ? "to " : "from ") + number.format(data.changed) +
+      (data.changed === 1 ? " photo." : " photos.") + skipped(data);
+    byId("taskTagResult").hidden = false;
+    undo.hidden = !lastChange;
+  }
+
+  async function saveTagTask(undoing){
+    const errorBox = byId("taskTagError");
+    errorBox.hidden = true;
+    if (saving || (undoing ? !lastChange : !preview?.changed)) return;
+    if (bulkTagSave || [...photoSaves.values()].some(fields => fields.has("tags"))){
+      errorBox.textContent = "Tags are still being saved. Try again shortly.";
+      errorBox.hidden = false;
+      return;
+    }
+    const plan = preview;
+    const url = undoing ? "/api/tasks/tags/undo" : plan.url;
+    const body = new URLSearchParams(undoing ? {token:lastChange.token} : {revision:plan.revision});
+    saving = true;
+    taskType.disabled = run.disabled = undo.disabled = targetMenu.inert = true;
+    previewRequest?.abort();
+    (undoing ? undo : run).textContent = undoing ? "Undoing…" : "Running…";
+    const task = postJSON(url, body);
+    bulkTagSave = {all:true, task};
+    syncBulkTagEditors();
+    try {
+      const data = await task;
+      if (data.changed){
+        showTagResult(undoing ? data : {...plan, ...data}, undoing);
+        // The last occurrence of a tag may just have been removed.
+        setTargetTag("");
+        bulkTagVersion++;
+        photoSelectionVersion++;
+        state.statsLoaded = false;
+        if (photoTimeline.started) photoTimeline.tagsChanged = true;
+        if (state.page === "timeline") resetPhotoTimeline(false);
+        else if (state.page === "statistics" || state.page === "indepth") load();
+        if (tagMenu.open) queueTags(tagMenu);
+        for (const group of optionFilters) group.refresh();
+      }
+    } catch (error){
+      if (undoing && error.data && Object.hasOwn(error.data, "undo")){
+        if (error.data.undo) showTagResult(error.data.undo);
+        else {
+          lastChange = null;
+          undo.hidden = true;
+        }
+      }
+      errorBox.textContent = error instanceof HttpError && error.status < 500 ? error.message :
+        "Could not confirm the result. Check the selection before retrying.";
+      errorBox.hidden = false;
+    } finally {
+      bulkTagSave = null;
+      syncBulkTagEditors();
+      saving = false;
+      taskType.disabled = undo.disabled = targetMenu.inert = false;
+      undo.textContent = "Undo";
+      run.textContent = "Run task";
+      refreshSelection();
+    }
+  }
+
+  run.onclick = () => saveTagTask(false);
+  undo.onclick = () => saveTagTask(true);
+
+  function createOptionFilter(name){
+    const type = byId(name + "Type"), menu = byId(name + "Filter"), search = byId(name + "Search");
+    const choices = byId(name + "Choices"), more = byId(name + "More"), status = byId(name + "Status");
+    let value = "", request, timer;
+
+    function choice(key, label, count){
+      const text = count === undefined ? label : label + " · " + number.format(count);
+      return taskChoice(text, key === value, () => {
+        value = key;
+        showFilterSelection(menu, value ? label : "");
+        menu.open = false;
+        menu.querySelector("summary").focus();
+        applyFilters();
+      });
+    }
+
+    function cancel(){
+      clearTimeout(timer);
+      request?.abort();
+    }
+
+    function refresh(){
+      cancel();
+      if (!menu.open || !type.value) return;
+      choices.replaceChildren(choice("", "Any value"));
+      more.hidden = true;
+      status.textContent = "Loading options…";
+      timer = setTimeout(() => loadOptions(0), 120);
+    }
+
+    async function loadOptions(offset){
+      const controller = request = new AbortController();
+      const params = new URLSearchParams(activeQuery);
+      params.set("field", type.value);
+      params.set("q", search.value.trim());
+      params.set("offset", offset);
+      status.textContent = "Loading options…";
+      more.hidden = true;
+      try {
+        const {items, next} = await getJSON("/api/tasks/options", params, controller.signal);
+        if (controller.signal.aborted) return;
+        for (const item of items) choices.append(choice(item.k, item.l, item.n));
+        status.textContent = !offset && !items.length ? "No matching options." : "";
+        more.textContent = "More";
+        more.hidden = next === null;
+        more.onclick = () => loadOptions(next);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        status.textContent = "Could not load options.";
+        more.textContent = "Try again";
+        more.hidden = false;
+        more.onclick = () => loadOptions(offset);
+      }
+    }
+
+    function reset(){
+      cancel();
+      menu.open = false;
+      menu.hidden = !type.value;
+      choices.replaceChildren();
+      search.value = value = "";
+      showFilterSelection(menu);
+    }
+
+    search.oninput = refresh;
+    menu.addEventListener("toggle", refresh);
+    type.onchange = () => {
+      reset();
+      applyFilters();
+      menu.open = !!type.value;
+    };
+    return {reset, refresh, append(params){
+      if (!value) return;
+      params.set(name + "_type", type.value);
+      params.set(name + "_value", value);
+    }};
   }
 
   for (const menu of menus){
     menu.addEventListener("toggle", () => {
       if (!menu.open) return;
       for (const other of menus) if (other !== menu) other.open = false;
-      if (menu === tagMenu) queueTags();
-      if (menu === extraMenu) queueExtraOptions();
+      if (menu === tagMenu || menu === targetMenu) queueTags(menu);
     });
     menu.addEventListener("keydown", event => {
       if (event.key !== "Escape" || !menu.open) return;
@@ -217,23 +392,32 @@ const tasksPage = (() => {
 
   for (const {menu} of ranges) menu.addEventListener("input", applyFilters);
 
-  tagSearch.oninput = queueTags;
-  extraSearch.oninput = queueExtraOptions;
-  extraMore.onclick = () => loadExtraOptions(extraNext);
+  tagSearch.oninput = () => queueTags(tagMenu);
+  targetSearch.oninput = () => {
+    if (targetTag){
+      targetTag = "";
+      showFilterSelection(targetMenu);
+      previewTagTask();
+    }
+    const tag = tagClean(targetSearch.value);
+    const error = tagError(tag);
+    useTag.disabled = !!error;
+    tagRule.textContent = !useTag.hidden && tag ? error : "";
+    queueTags(targetMenu);
+  };
+  useTag.onclick = () => setTargetTag(tagClean(targetSearch.value));
+  targetSearch.onkeydown = event => {
+    if (event.key === "Enter" && !event.isComposing && !useTag.hidden){
+      event.preventDefault();
+      useTag.click();
+    }
+  };
   includeRaw.onchange = () => showDownload(hasMatches);
   folderFilter.onclick = () => setFolder("");
   filters.onsubmit = event => event.preventDefault();
   filters.onchange = event => {
     const input = event.target;
-    if (input === extraType){
-      extraRequest?.abort();
-      clearTimeout(extraTimer);
-      extraMenu.open = false;
-      extraMenu.hidden = !extraType.value;
-      extraChoices.replaceChildren();
-      extraSearch.value = "";
-      selectExtra("", "Any value");
-    } else if (input.name === "tag"){
+    if (input.name === "tag"){
       if (input.checked && tags.size >= 100){
         input.checked = false;
         byId("tagStatus").textContent = "Choose up to 100 tags.";
@@ -248,12 +432,9 @@ const tasksPage = (() => {
   byId("resetFilters").onclick = () => {
     filters.reset();
     menus.forEach(menu => { menu.open = false; });
-    extraRequest?.abort();
-    clearTimeout(extraTimer);
+    for (const group of optionFilters) group.reset();
     tags.clear();
     tagChoices.replaceChildren();
-    extraMenu.hidden = true;
-    selectExtra("", "Any value");
     for (const {control} of ranges) control.sync(config.sharpness, config.sharpness_range);
     setFolder("");
   };
@@ -262,10 +443,9 @@ const tasksPage = (() => {
     byId("taskLoadStatus").hidden = true;
     try {
       config = await getJSON("/api/tasks/filters");
-      [config.ratings, config.colors, config.contrast].forEach((items, index) => {
-        const {key, choices} = categories[index];
-        choices.replaceChildren(...items.map(item => makeCheckbox(key, item)));
-      });
+      if (config.undo) showTagResult(config.undo);
+      for (const {key, choices, items} of categories)
+        choices.replaceChildren(...config[items].map(item => makeCheckbox(key, item)));
       for (const {control} of ranges) control.sync(config.sharpness, config.sharpness_range);
       filters.inert = false;
       refreshSelection();
@@ -291,6 +471,7 @@ const tasksPage = (() => {
     matches: total => {
       hasMatches = total > 0;
       showDownload(hasMatches);
+      previewTagTask();
     },
   };
 })();

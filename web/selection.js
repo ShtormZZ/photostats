@@ -51,6 +51,7 @@ function resetSelectionList(query){
   lastGroup = null;
   state.listTotal = 0;
   selectionPages.disconnect();
+  rowTagResize.disconnect();
   $("sheetFoot").replaceChildren();
   prunePhotos();
 }
@@ -294,6 +295,43 @@ function selectionFocal(it){
   return equivalent ? it.focal35 : it.focal;
 }
 
+// Measure only multi-tag cells. The title keeps the complete list even if a
+// single long name needs an ellipsis. Keep the +N count outside that clipping.
+const tagMeasure = document.createElement("canvas").getContext("2d");
+const rowTagResize = new ResizeObserver(entries => {
+  const style = getComputedStyle(entries[0].target);
+  tagMeasure.font = style.fontWeight + " " + style.fontSize + " " + style.fontFamily;
+  for (const {target:cell, contentRect:{width}} of entries){
+    if (!width) continue;
+    const names = cell.title.split(" ");
+    let shown = names.length;
+    while (shown > 1){
+      const text = names.slice(0, shown).join(" ");
+      const extra = shown === names.length ? 0 : tagMeasure.measureText("+" + (names.length - shown)).width + 4;
+      if (tagMeasure.measureText(text).width + extra <= width) break;
+      shown--;
+    }
+    cell.firstElementChild.textContent = names.slice(0, shown).join(" ");
+    const more = cell.lastElementChild;
+    more.hidden = shown === names.length;
+    more.textContent = more.hidden ? "" : "+" + (names.length - shown);
+  }
+});
+
+function renderRowTags(cell, photo){
+  const names = tagsOf(photo);
+  rowTagResize.unobserve(cell);
+  const label = document.createElement("span");
+  cell.title = label.textContent = names.join(" ");
+  cell.replaceChildren(label);
+  if (names.length < 2) return;
+  const more = document.createElement("span");
+  more.className = "tag-more";
+  more.hidden = true;
+  cell.appendChild(more);
+  rowTagResize.observe(cell);
+}
+
 function createFileRow(it){
   const b = document.createElement("button");
   b.className = "lrow";
@@ -310,8 +348,9 @@ function createFileRow(it){
   photoHover.bind(nm, it);
   b.querySelector(".c-name").append(nm, rawBadge(it), noteIcon(it));
   // The row is a button. Tags are edited in the expanded row or the card.
-  b.querySelector(".c-tags").dataset.pid = it.id;
-  put(".c-tags", tagsOf(it).join(" "));
+  const tagCell = b.querySelector(".c-tags");
+  tagCell.dataset.pid = it.id;
+  renderRowTags(tagCell, it);
   if (state.page === "statistics" && state.filters.dup){
     const group = it.filename.toLowerCase() + "|" + it.size + "|" + it.taken;
     if (lastGroup !== null && group !== lastGroup) b.classList.add("gsep");

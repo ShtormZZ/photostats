@@ -587,12 +587,24 @@ def tag_checks(db, photos):
           {i["tag"] for i in api("/api/tags", tag="море", q="ki")["items"]}
           == {"kids"})
 
-    code, body = put(first, "a", "b", "c", "d")
-    check("a fourth tag is refused", code == 400, str(body))
+    code, body = put(second, "a", "b", "c", "d", "e")
+    check("five tags can be saved", code == 200 and body.get("tags") == list("abcde"), str(body))
+    code, body = put(first, "a", "b", "c", "d", "e", "f")
+    check("a sixth tag is refused", code == 400, str(body))
     code, body = put(first, "sea side")
     check("a tag with a space is refused", code == 400, str(body))
-    code, body = put(first, "sea_side")
-    check("an underscore is refused", code == 400, str(body))
+    code, body = put(second, "Sea_Side", "SEA-SIDE", "seaXside")
+    check("underscores and hyphens are accepted and stay distinct",
+          code == 200 and body.get("tags") == ["sea_side", "sea-side", "seaxside"], str(body))
+    for symbol in ("_", "-"):
+        expected = "sea" + symbol + "side"
+        check(f"search treats {symbol} literally",
+              [i["tag"] for i in api("/api/tags", q=symbol)["items"]] == [expected])
+        check(f"filter matches {expected}", by_tag(expected.upper()) == [items[1]["filename"]])
+    code, body = put(first, "__NONE__")
+    check("the untagged filter key stays reserved", code == 400, str(body))
+    code, body = put(first, "sea.side")
+    check("other punctuation is refused", code == 400, str(body))
     code, body = put(first, "x" * 25)
     check("an over-long tag is refused", code == 400, str(body))
     code, body = put(second, "kids", "Kids")

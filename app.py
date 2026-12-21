@@ -22,6 +22,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import secrets
 import sqlite3
 import stat
@@ -32,13 +33,14 @@ import threading
 import time
 import unicodedata
 import webbrowser
+from array import array
 from collections import OrderedDict
 from contextlib import closing, contextmanager, nullcontext
 from functools import cache
 from hashlib import blake2s, md5
 
 from flask import (Flask, Response, abort, g, jsonify, redirect, render_template, request, send_file,
-                   send_from_directory)
+                   send_from_directory, session)
 from werkzeug.datastructures import MultiDict
 from werkzeug.exceptions import HTTPException
 from werkzeug.serving import BaseWSGIServer, WSGIRequestHandler
@@ -86,10 +88,12 @@ CACHE_DIR = os.path.join(APP_DIR, "cache", "thumbs")
 THUMB_RECIPE_VERSION = 1
 THUMB_IMMUTABLE_AGE = 365 * 24 * 60 * 60
 thumbnail_reads = {}
-NONE_KEY = "__none__"
+NONE_KEY = tags.UNTAGGED_KEY
 NONE_LABEL = "not specified"
 
 app = Flask(__name__, static_folder=None, template_folder=WEB_DIR)
+app.config.update(SECRET_KEY=secrets.token_bytes(32), SESSION_COOKIE_NAME="photostats_session",
+                  SESSION_COOKIE_SAMESITE="Strict")
 DB_PATH = os.path.join(APP_DIR, "photos.db")
 
 # The timeline is built as an unbroken run of months, so one photo with a
@@ -316,7 +320,7 @@ UNTAGGED = "photos.id NOT IN (SELECT photo_id FROM photo_tags)"
 # The tags of one photo, for the list and the card. group_concat has no defined
 # order of its own, so the sort happens in a subquery — otherwise the chips
 # reshuffle between two requests for no reason the reader can see. A comma is
-# safe as the separator: a tag is letters and digits, and can hold neither one.
+# safe as the separator because tags cannot contain commas.
 TAG_COL = ("(SELECT group_concat(tag) FROM (SELECT tag FROM photo_tags"
            " WHERE photo_id = photos.id ORDER BY tag)) AS tags")
 
@@ -465,10 +469,18 @@ class LruCache:
         with self.lock:
             self.entries.clear()
 
+    def discard(self, key):
+        with self.lock:
+            self.entries.pop(key, None)
+
 
 STATS_CACHE = LruCache(64)
 INDEPTH_CACHE = LruCache(6)
 CATALOGUE_CACHE = LruCache(12)
+# Only the last change per browser session. Keep large ID lists off the wire
+# and out of the catalogue, and bound storage for closed browser sessions.
+TASK_TAG_UNDO = LruCache(16)
+TASK_TAG_LOCK = threading.Lock()
 
 
 def catalogue_count(con, snapshot_key, *, with_geo=False):
@@ -586,8 +598,8 @@ def build_where(skip=None, *, con=None, args=None):
     if vals and "tag" not in skips:
         # Several tags mean "any of these", the way every other panel here reads.
         # Values are normalised on the way in, so a tag typed with a capital or
-        # in a decomposed form still matches what is stored; NONE_KEY holds an
-        # underscore and cannot survive normalisation, so it never reaches the IN.
+        # in a decomposed form still matches what is stored. Normalization
+        # excludes the reserved untagged key from the IN clause.
         wanted = [t for t in (tags.normalize(v) for v in vals) if t]
         parts = []
         if NONE_KEY in vals:
@@ -624,6 +636,22 @@ def build_where(skip=None, *, con=None, args=None):
     if q:
         clauses.append("path LIKE ?")
         params.append("%" + q + "%")
+
+    if "xy_rect" in args:
+        # All Selection views use the original units, even for zoomed or log axes.
+        if "cell" in args or len(args.getlist("xy_rect")) != 1:
+            abort(400, description="Choose one In-depth selection")
+        try:
+            bounds = json.loads(args["xy_rect"])
+            if (not isinstance(bounds, list) or len(bounds) != 4
+                    or any(type(v) not in (int, float) or not math.isfinite(v) for v in bounds)
+                    or bounds[0] > bounds[1] or bounds[2] > bounds[3]):
+                raise ValueError
+        except (ValueError, OverflowError, RecursionError):
+            abort(400, description="Invalid XY selection bounds")
+        for _, expr in indepth_xy_axes(args)[:2]:
+            clauses.append(f"({expr}) BETWEEN ? AND ?")
+        params.extend(map(float, bounds))
 
     if "cell" in args:
         # All Selection views, including the path export, use the very same
@@ -687,7 +715,7 @@ def tag_counts(con):
     """The tags panel: how many photos of the selection carry each tag.
 
     The only count in the program that is not a GROUP BY over `photos`: one photo
-    holds up to three tags, so the rows being counted are the tags. Photos with
+    can have several tags, so the rows being counted are the tags. Photos with
     no tag are not one of them, for the reason rating_counts() gives — they are
     the bulk of an archive being tagged, and a bar for them leaves every real tag
     too short to compare. `tag=__none__` still selects them.
@@ -855,6 +883,54 @@ INDEPTH_MEANS = {
     "edges": "sharp_edge", "brightness": "brightness", "contrast": "contrast", "size": "size",
 }
 
+XY_AXES = {
+    "brightness": "Brightness", "contrast": "Contrast", "sharpness": "Sharpness",
+    "mean": "Sharpness · centre and edges", "sharp_center": "Centre sharpness",
+    "sharp_edge": "Edge sharpness", **INDEPTH_GROUPS["Exposure"],
+}
+
+# Use the camera clock as recorded. SQLite's numeric timestamp is a scale
+# for the plot, with no conversion to the viewer's time zone.
+XY_EXTRA_COLOURS = {
+    "time_of_day": ("Time of day", "CASE WHEN date_src='exif' AND length(taken)=19 THEN "
+                    "strftime('%H', taken)*3600 + strftime('%M', taken)*60 + strftime('%S', taken) END"),
+    "taken": ("Capture date and time", "CASE WHEN date_src='exif' AND length(taken)=19 THEN "
+              "CAST(strftime('%s', taken) AS INTEGER) END"),
+    "color": (INDEPTH_GROUPS["Image"]["color"], "color_hex"),
+}
+XY_HEX = re.compile(r"#[0-9A-Fa-f]{6}")
+
+
+def indepth_xy_data(con, axes, filters):
+    where, params = build_where(con=con, args=MultiDict(filters))
+    columns = ", ".join(expr for _, expr in axes)
+    rows = con.execute(f"SELECT {columns} FROM visible_photos {where}", params)
+    # Keep duplicate coordinates. They contribute separately to density and trend.
+    points = []
+    skipped = 0
+
+    def measured(value):
+        return isinstance(value, (int, float)) and math.isfinite(value)
+
+    spatial = len(axes) == 4
+    direct_colour = axes[-1][0] == "color"
+    for row in rows:
+        x, y = row[0], row[1]
+        if not measured(x) or not measured(y) or (spatial and not measured(row[2])):
+            skipped += 1
+        elif direct_colour:
+            shade = row[-1]
+            if not isinstance(shade, str) or not XY_HEX.fullmatch(shade):
+                shade = None
+            points.append((x, y, row[2], shade) if spatial else (x, y, shade))
+        elif len(axes) == 3:
+            # Colour is optional even when requested. A missing Z must not
+            # change the population used to calculate the XY trend.
+            points.append((x, y, row[2] if measured(row[2]) else None))
+        else:
+            points.append((x, y))
+    return dict(points=points, skipped=skipped)
+
 
 def indepth_data(con, axes, filters):
     (x, x_sql), (y, y_sql) = axes
@@ -923,6 +999,8 @@ def indepth_options():
     return jsonify(groups=[dict(name=name, axes=[dict(key=k, label=v) for k, v in group.items()])
                            for name, group in INDEPTH_GROUPS.items()],
                    filters=choices, combinations=combinations,
+                   xy=[dict(key=k, label=v) for k, v in XY_AXES.items()],
+                   xyColours=[dict(key=k, label=v[0]) for k, v in XY_EXTRA_COLOURS.items()],
                    exact=INDEPTH_EXACT, sharpness=[lo for lo, _, _ in SHARP_BUCKETS],
                    files=files_here(), mixedMax=MIXED_MAX, version=VERSION)
 
@@ -930,14 +1008,48 @@ def indepth_options():
 @app.get("/api/indepth/heatmap")
 def indepth_heatmap():
     # One sparse response supports all measures and instant value changes.
-    axes = indepth_axes(request.args)
+    return indepth_response(indepth_data, indepth_axes(request.args))
+
+
+def indepth_xy_axes(args):
+    keys = [args.get(axis) for axis in ("x", "y")]
+    if any(k not in XY_AXES for k in keys) or keys[0] == keys[1]:
+        abort(400, description="Choose two different numeric axes")
+    z = args.get("z")
+    if z in XY_AXES:
+        keys.append(z)
+    elif z is not None and z not in XY_EXTRA_COLOURS:
+        abort(400, description="Choose a valid colour measure")
+    axes = [(k, INDEPTH_MEANS[k] if k in INDEPTH_MEANS else INDEPTH_COLUMNS[k]) for k in keys]
+    if z in XY_EXTRA_COLOURS:
+        axes.append((z, XY_EXTRA_COLOURS[z][1]))
+    return axes
+
+
+@app.get("/api/indepth/xy")
+def indepth_xy():
+    return indepth_response(indepth_xy_data, indepth_xy_axes(request.args))
+
+
+@app.get("/api/indepth/xyz")
+def indepth_xyz():
+    axes = indepth_xy_axes(request.args)
+    if len({key for key, _ in axes}) != 3 or axes[2][0] == "color":
+        abort(400, description="Choose three different measurements for the 3D plot")
+    # Keep the optional swatch alongside the three required coordinates so
+    # switching colour modes never changes the point cloud.
+    axes.append(("color", XY_EXTRA_COLOURS["color"][1]))
+    return indepth_response(indepth_xy_data, axes)
+
+
+def indepth_response(build, axes):
     filters = tuple((name, v) for name in INDEPTH_FILTERS
                     for v in sorted(set(request.args.getlist(name))))
     with read_snapshot() as (con, _, snapshot_key):
-        key = (snapshot_key, tuple(axes), filters) if snapshot_key else None
+        key = (snapshot_key, build, tuple(axes), filters) if snapshot_key else None
         body = INDEPTH_CACHE.get(key)
         if body is None:
-            data = indepth_data(con, axes, filters)
+            data = build(con, axes, filters)
     if body is None:
         body = jsonify(data).get_data()
         if len(body) <= 4 * MB:
@@ -1289,29 +1401,39 @@ TIMELINE_EXTRA_FILTERS = {
     "year": ("year", None), "camera": ("camera", None), "lens": ("lens", None),
     "focal": ("focal35", FOCAL_BUCKETS), "aperture": ("fnumber", APERTURE_BUCKETS),
 }
+TIME_BOUNDS = {"year": (1, 9999), "month": (1, 12), "hour": (0, 23)}
+TASK_TIME_FILTERS = {key: (key, None) for key in TIME_BOUNDS}
+TASK_EXTRA_FILTERS = {
+    # Keep accepting year in older Tasks links. The UI now sends it as time_type.
+    **TIMELINE_EXTRA_FILTERS,
+    "focal": ("focal", FOCAL_BUCKETS), "focal35": ("focal35", FOCAL_BUCKETS),
+    "iso": ("iso", ISO_BUCKETS), "exposure": ("exposure", EXPOSURE_BUCKETS),
+}
 
 
-def timeline_extra_selection():
-    fields, values = request.args.getlist("extra_type"), request.args.getlist("extra_value")
+def option_selection(filters, group="extra"):
+    fields = request.args.getlist(group + "_type")
+    values = request.args.getlist(group + "_value")
     if len(fields) > 1 or len(values) > 1:
-        abort(400, description="Choose one Timeline filter and one option")
+        abort(400, description=f"Choose one {group} filter and one option")
     field, value = (fields or [""])[0], (values or [""])[0]
     if not field:
         if value:
-            abort(400, description="Choose a Timeline filter before its option")
+            abort(400, description=f"Choose the {group} filter before its option")
         return "", ""
-    if field not in TIMELINE_EXTRA_FILTERS:
-        abort(400, description="Unknown Timeline filter")
+    if field not in filters:
+        abort(400, description=f"Unknown {group} filter")
     if not value or value == NONE_KEY:
         return field, value
-    buckets = TIMELINE_EXTRA_FILTERS[field][1]
+    buckets = filters[field][1]
     if buckets and value not in {f"{lo}-{hi}" for lo, hi, _ in buckets}:
-        abort(400, description="Unknown Timeline range")
-    if field == "year" and (not value.isascii() or not value.isdigit() or
-                            len(value) > 4 or not 1 <= int(value) <= 9999):
-        abort(400, description="Invalid Timeline year")
+        abort(400, description=f"Unknown {group} range")
+    if field in TIME_BOUNDS:
+        lo, hi = TIME_BOUNDS[field]
+        if not value.isascii() or not value.isdigit() or len(value) > len(str(hi)) or not lo <= int(value) <= hi:
+            abort(400, description=f"Invalid {field}")
     if len(value) > 1024 or "\x00" in value:
-        abort(400, description="Invalid Timeline option")
+        abort(400, description=f"Invalid {group} option")
     return field, value
 
 
@@ -1340,26 +1462,26 @@ def timeline_filter(default_mode="good", include_extra=True):
         predicate += (" AND EXISTS (SELECT 1 FROM photo_tags AS timeline_tags "
                       "WHERE timeline_tags.photo_id = photos.id "
                       f"AND timeline_tags.tag IN ({','.join('?' for _ in wanted)}))")
-    field, value = timeline_extra_selection()
+    field, value = option_selection(TIMELINE_EXTRA_FILTERS)
     if include_extra and field and value:
         # The correlated lookup keeps the outer Timeline scan in capture order,
         # even for a broad aperture or focal-length range.
-        condition, params = extra_photo_filter(field, value, alias="timeline_extra.")
+        condition, params = extra_photo_filter(TIMELINE_EXTRA_FILTERS, field, value, alias="timeline_extra.")
         predicate += (" AND EXISTS (SELECT 1 FROM visible_photos AS timeline_extra "
                       f"WHERE timeline_extra.id = photos.id AND {condition})")
         return predicate, wanted + params
     return predicate, wanted
 
 
-def extra_photo_filter(field, value, alias=""):
-    column, buckets = TIMELINE_EXTRA_FILTERS[field]
+def extra_photo_filter(filters, field, value, alias=""):
+    column, buckets = filters[field]
     expression = alias + column
     if value == NONE_KEY:
         return f"{expression} IS NULL", []
     if buckets:
         lo, hi = next((lo, hi) for lo, hi, _ in buckets if value == f"{lo}-{hi}")
         return f"{expression} >= ? AND {expression} < ?", [lo, hi]
-    return f"{expression} = ?", [int(value) if field == "year" else value]
+    return f"{expression} = ?", [int(value) if field in TIME_BOUNDS else value]
 
 
 def timeline_option_search(value):
@@ -1369,10 +1491,11 @@ def timeline_option_search(value):
 @app.get("/api/timeline/options")
 @app.get("/api/tasks/options", defaults={"tasks": True})
 def api_timeline_options(tasks=False):
-    """Bounded, searchable choices under tag/rating filters, excluding their own selection."""
+    """Count searchable options with every filter except the group being edited."""
     fields = request.args.getlist("field")
-    if len(fields) != 1 or fields[0] not in TIMELINE_EXTRA_FILTERS:
-        abort(400, description="Unknown Timeline option list")
+    filters = TASK_TIME_FILTERS | TASK_EXTRA_FILTERS if tasks else TIMELINE_EXTRA_FILTERS
+    if len(fields) != 1 or fields[0] not in filters:
+        abort(400, description="Unknown option list")
     field = fields[0]
     try:
         offset = int(request.args.get("offset", 0))
@@ -1380,21 +1503,29 @@ def api_timeline_options(tasks=False):
         if offset < 0 or not 1 <= limit <= 40:
             raise ValueError
     except ValueError:
-        abort(400, description="Invalid Timeline option page")
+        abort(400, description="Invalid option page")
     query = timeline_option_search(request.args.get("q", "").strip())
     if len(query) > 200:
         abort(400, description="Option search is too long")
-    filter_selection = tasks_filter if tasks else timeline_filter
-    predicate, params = filter_selection(include_extra=False)
-    column, buckets = TIMELINE_EXTRA_FILTERS[field]
+    if tasks:
+        predicate, params = tasks_filter(skip_group="time" if field in TASK_TIME_FILTERS else "extra")
+    else:
+        predicate, params = timeline_filter(include_extra=False)
+    column, buckets = filters[field]
     with closing(db()) as con:
-        if buckets:
-            case = " ".join(f"WHEN {column} >= {lo} AND {column} < {hi} THEN '{lo}-{hi}'"
-                            for lo, hi, _ in buckets)
-            expression = f"CASE WHEN {column} IS NULL THEN '{NONE_KEY}' {case} END"
+        if buckets or field in ("month", "hour"):
+            if buckets:
+                case = " ".join(f"WHEN {column} >= {lo} AND {column} < {hi} THEN '{lo}-{hi}'"
+                                for lo, hi, _ in buckets)
+                expression = f"CASE WHEN {column} IS NULL THEN '{NONE_KEY}' {case} END"
+                choices = [(f"{lo}-{hi}", label) for lo, hi, label in buckets]
+            else:
+                expression = f"COALESCE(CAST({column} AS TEXT), '{NONE_KEY}')"
+                choices = ([(str(m), name) for m, name in enumerate(MONTH_NAMES, 1)] if field == "month"
+                           else [(str(h), f"{h:02d}:00") for h in range(24)])
             counts = dict(con.execute(f"SELECT {expression} AS k, COUNT(*) FROM visible_photos AS photos "
                                       f"WHERE {predicate} GROUP BY k", params))
-            choices = [(f"{lo}-{hi}", label) for lo, hi, label in buckets] + [(NONE_KEY, NONE_LABEL)]
+            choices.append((NONE_KEY, NONE_LABEL))
             matches = [{"k": key, "l": label, "n": counts[key]} for key, label in choices
                        if counts.get(key) and query in timeline_option_search(label)]
             items = matches[offset:offset + limit + 1]
@@ -1448,9 +1579,10 @@ def task_sharpness_bound(name):
     abort(400, description=f"Invalid Tasks filter: {name}")
 
 
-def tasks_filter(include_extra=True, *, con=None):
-    """Use the same matching rules for the task grid, options, and downloads."""
-    allowed = {"rating": [*RATING_ORDER, NONE_KEY], "color": TASK_COLORS}
+def tasks_filter(*, skip_group=None, con=None):
+    """Use the same matching rules for the task grid, options, downloads and edits."""
+    allowed = {"rating": [*RATING_ORDER, NONE_KEY], "color": TASK_COLORS, "color_center": TASK_COLORS,
+               "focus": [name for name, _ in DERIVED_DIMS["focus"][1]]}
     for key, buckets in TASK_BUCKETS.items():
         allowed[key] = [f"{lo}-{hi}" for lo, hi, _ in buckets]
     allowed["contrast"].append(NONE_KEY)
@@ -1460,9 +1592,12 @@ def tasks_filter(include_extra=True, *, con=None):
         if len(values) > len(choices) or any(value not in choices for value in values):
             abort(400, description=f"Invalid Tasks filter: {key}")
         args.setlist(key, values)
-    wanted = list(dict.fromkeys(tags.normalize(value) for value in request.args.getlist("tag")))
+    raw_tags = request.args.getlist("tag")
+    wanted = list(dict.fromkeys(tags.normalize(value) for value in raw_tags if value != NONE_KEY))
     if None in wanted or len(wanted) > 100:
         abort(400, description="Invalid Tasks tags")
+    if NONE_KEY in raw_tags:
+        wanted.append(NONE_KEY)
     args.setlist("tag", wanted)
     if folder := request.args.get("folder"):
         args["folder"] = folder
@@ -1479,9 +1614,11 @@ def tasks_filter(include_extra=True, *, con=None):
         if hi is not None:
             predicate += f" AND {key} <= ?"
             params.append(hi)
-    field, value = timeline_extra_selection()
-    if include_extra and field and value:
-        condition, extra_params = extra_photo_filter(field, value)
+    for group, filters in (("time", TASK_TIME_FILTERS), ("extra", TASK_EXTRA_FILTERS)):
+        field, value = option_selection(filters, group)
+        if not value or group == skip_group or (field == "year" and skip_group == "time"):
+            continue
+        condition, extra_params = extra_photo_filter(filters, field, value)
         predicate += " AND " + condition
         params.extend(extra_params)
     return predicate, params
@@ -1489,10 +1626,13 @@ def tasks_filter(include_extra=True, *, con=None):
 
 @app.get("/api/tasks/filters")
 def api_tasks_filters():
+    undo = TASK_TAG_UNDO.get((DB_PATH, session.get("tasks")))
     return jsonify(
+        undo=undo[0] if undo else None,
         ratings=[{"k": key, "l": RATING_LABELS.get(key, key)} for key in RATING_ORDER]
         + [{"k": NONE_KEY, "l": "Unrated"}],
         colors=[{"k": key, "l": key, "c": COLOR_SWATCH[key]} for key in TASK_COLORS],
+        focus=[{"k": name, "l": name} for name, _ in DERIVED_DIMS["focus"][1]],
         contrast=[{"k": f"{lo}-{hi}", "l": label} for lo, hi, label in CONTRAST_BUCKETS]
         + [{"k": NONE_KEY, "l": NONE_LABEL}],
         sharpness=SHARP_BANDS,
@@ -1524,6 +1664,103 @@ def api_tasks_photos():
     return jsonify(items=items, total=total, next=next_offset if next_offset < total else None)
 
 
+def task_tag_action(operation):
+    """Classify a photo before editing. A duplicate never counts as full."""
+    present = "EXISTS (SELECT 1 FROM photo_tags WHERE photo_id=photos.id AND tag=?)"
+    if operation == "remove":
+        return f"CASE WHEN {present} THEN 'change' ELSE 'skip' END"
+    return (f"CASE WHEN {present} THEN 'skip' "
+            f"WHEN (SELECT COUNT(*) FROM photo_tags WHERE photo_id=photos.id) >= {tags.MAX_TAGS} "
+            "THEN 'full' ELSE 'change' END")
+
+
+def task_tag_snapshot(con):
+    # Row IDs can be reused after a rescan. Check their paths on Undo while
+    # allowing unrelated changes (including other tags) elsewhere in the DB.
+    ids, digest = array("q"), blake2s()
+    for pid, path in con.execute(
+            "SELECT id, path FROM visible_photos WHERE id IN (SELECT photo_id FROM task_tag_targets) ORDER BY id"):
+        ids.append(pid)
+        digest.update(path.encode("utf-8") + b"\0")
+    return ids, digest.digest()
+
+
+def apply_task_tag(con, operation, tag):
+    if operation == "add":
+        con.execute("INSERT INTO photo_tags(photo_id, tag) SELECT photo_id, ? FROM task_tag_targets", (tag,))
+    else:
+        con.execute("DELETE FROM photo_tags WHERE tag=? AND photo_id IN (SELECT photo_id FROM task_tag_targets)",
+                    (tag,))
+
+
+@app.route("/api/tasks/tags", methods=["GET", "POST"])
+def api_tasks_tags():
+    operation = request.args.get("operation")
+    tag = tags.normalize(request.args.get("target_tag"))
+    if (operation not in ("add", "remove") or len(request.args.getlist("operation")) != 1
+            or len(request.args.getlist("target_tag")) != 1):
+        abort(400, description="Choose an operation and one tag.")
+    if not tag:
+        abort(400, description=tags.rule_text())
+    writing = request.method == "POST"
+    # Serialize publication of the undo record with the corresponding commit.
+    with TASK_TAG_LOCK if writing else nullcontext(), closing(db()) as con, con:
+        con.execute("BEGIN IMMEDIATE" if writing else "BEGIN")
+        revision, = con.execute("SELECT revision FROM db_state WHERE id=1").fetchone()
+        predicate, params = tasks_filter(con=con)
+        if writing and request.form.get("revision") != str(revision):
+            abort(409, description="The archive changed. Review the counts and try again.")
+        if operation == "remove" and not con.execute(
+                "SELECT 1 FROM photo_tags JOIN visible_photos ON id=photo_id WHERE tag=? LIMIT 1", (tag,)).fetchone():
+            abort(400, description="Choose a tag currently used in the archive.")
+        selection = (f"SELECT photos.id, {task_tag_action(operation)} AS action "
+                     f"FROM visible_photos AS photos WHERE {predicate}")
+        if not writing:
+            counts = dict(con.execute(f"SELECT action, COUNT(*) FROM ({selection}) GROUP BY action",
+                                      [tag, *params]))
+            return jsonify(tag=tag, matched=sum(counts.values()), changed=counts.get("change", 0),
+                           full=counts.get("full", 0), max_tags=tags.MAX_TAGS, revision=revision)
+
+        # Freeze the exact delta before removing a tag that may itself be a filter.
+        con.execute("CREATE TEMP TABLE task_tag_targets (photo_id INTEGER PRIMARY KEY)")
+        con.execute(f"INSERT INTO task_tag_targets SELECT id FROM ({selection}) WHERE action='change'",
+                    [tag, *params])
+        ids, digest = task_tag_snapshot(con)
+        if not ids:
+            return jsonify(ok=True, changed=0)
+        apply_task_tag(con, operation, tag)
+        con.commit()
+        summary = dict(operation=operation, tag=tag, changed=len(ids), token=secrets.token_hex(16))
+        key = session.setdefault("tasks", secrets.token_hex(16))
+        TASK_TAG_UNDO.put((DB_PATH, key), (summary, ids, digest))
+        return jsonify(ok=True, **summary)
+
+
+@app.post("/api/tasks/tags/undo")
+def api_tasks_tags_undo():
+    key = (DB_PATH, session.get("tasks"))
+    with TASK_TAG_LOCK, closing(db()) as con, con:
+        undo = TASK_TAG_UNDO.get(key)
+        if not undo or request.form.get("token") != undo[0]["token"]:
+            return jsonify(ok=False, error="This change is no longer available to undo.",
+                           undo=undo[0] if undo else None), 409
+        summary, ids, digest = undo
+        operation = "remove" if summary["operation"] == "add" else "add"
+        tag = summary["tag"]
+        con.execute("BEGIN IMMEDIATE")
+        con.execute("CREATE TEMP TABLE task_tag_targets (photo_id INTEGER PRIMARY KEY)")
+        con.executemany("INSERT INTO task_tag_targets VALUES (?)", ((pid,) for pid in ids))
+        conflict = con.execute("SELECT 1 FROM visible_photos AS photos "
+                               "WHERE id IN (SELECT photo_id FROM task_tag_targets) "
+                               f"AND {task_tag_action(operation)} != 'change' LIMIT 1", (tag,)).fetchone()
+        if conflict or task_tag_snapshot(con) != (ids, digest):
+            abort(409, description="Photos or tags have changed. Undo would conflict. No photos were changed.")
+        apply_task_tag(con, operation, tag)
+        con.commit()
+        TASK_TAG_UNDO.discard(key)
+        return jsonify(ok=True, operation=operation, tag=tag, changed=len(ids))
+
+
 def timeline_seed(default=None):
     seed = request.args.get("seed") or default or secrets.token_hex(12)
     if len(seed) > 64:
@@ -1536,6 +1773,53 @@ def timeline_order(con, seed):
         f"{seed}:{pid}".encode("utf-8")).hexdigest(), deterministic=True)
     return (f"{rating_rank()} DESC, CASE WHEN {rating_key()} IS NULL "
             "THEN timeline_pick(id) END, taken, id")
+
+
+def flow_selection():
+    """Keep the same dated, visible photos as Timeline, including calendar validation."""
+    predicate, params = timeline_filter(default_mode="all")
+    return ("FROM visible_photos AS photos WHERE taken >= '0001-01-01' AND taken < '9999-12-32' "
+            "AND date(taken) IS NOT NULL AND date(substr(taken,1,10), '+0 days') = substr(taken,1,10) "
+            f"AND {predicate}"), params
+
+
+@app.get("/api/timeline/flow/ids")
+def api_flow_ids():
+    """The browser shuffles only IDs, without fetching every day or photo card."""
+    source, params = flow_selection()
+    daily = request.args.get("daily", "0")
+    if daily not in ("0", "1"):
+        abort(400, description="Invalid daily limit")
+    with closing(db()) as con:
+        sql = f"SELECT id {source}"
+        if daily == "1":
+            # Rank only to select the same highlights as Portfolio, before shuffling.
+            order = timeline_order(con, timeline_seed())
+            sql = (f"SELECT id FROM (SELECT id, ROW_NUMBER() OVER ("
+                   f"PARTITION BY substr(taken,1,10) ORDER BY {order}) AS position {source}) "
+                   "WHERE position <= 15")
+        ids = [row[0] for row in con.execute(sql, params)]
+    return jsonify(ids=ids, files=files_here(), version=VERSION)
+
+
+@app.get("/api/timeline/flow/photos")
+def api_flow_photos():
+    """Read one bounded batch from a shuffled selection, rechecking active filters."""
+    raw = request.args.getlist("id")
+    if not 1 <= len(raw) <= 64:
+        abort(400, description="Expected 1 to 64 photo IDs")
+    try:
+        ids = list(dict.fromkeys(int(value) for value in raw))
+    except ValueError:
+        abort(400, description="Invalid photo ID")
+    if any(pid < 1 or pid > 2**63 - 1 for pid in ids):
+        abort(400, description="Invalid photo ID")
+    source, params = flow_selection()
+    with closing(db()) as con:
+        rows = con.execute(f"SELECT {timeline_columns(details=True)} {source} "
+                           f"AND id IN ({','.join('?' for _ in ids)})", [*params, *ids])
+        photos = {item["id"]: item for item in photo_records(con, rows)}
+    return jsonify(items=[photos[pid] for pid in ids if pid in photos])
 
 
 @app.get("/api/timeline/day")
@@ -2349,11 +2633,12 @@ def api_tags():
     q = tags.prefix(request.args.get("q"))
     limit = max(1, min(int(request.args.get("limit", 20)), 100))
     with closing(db()) as con, con:
+        # Search literally, including underscores, and rank prefix matches first.
         rows = con.execute(
             "SELECT tag, COUNT(*) AS n FROM photo_tags "
-            "JOIN visible_photos AS photos ON photos.id = photo_tags.photo_id WHERE tag LIKE ?"
-            " GROUP BY tag ORDER BY (tag LIKE ?) DESC, n DESC, tag LIMIT ?",
-            (f"%{q}%", f"{q}%", limit)).fetchall()
+            "JOIN visible_photos AS photos ON photos.id = photo_tags.photo_id WHERE instr(tag, ?) > 0"
+            " GROUP BY tag ORDER BY (instr(tag, ?) = 1) DESC, n DESC, tag LIMIT ?",
+            (q, q, limit)).fetchall()
     return jsonify({"items": [{"tag": r["tag"], "n": r["n"]} for r in rows],
                     "max": tags.MAX_TAGS})
 
@@ -2521,7 +2806,7 @@ def favicon():
 def index():
     if not WEB_DIR:
         return Response(NO_UI.format(a=APP_DIR), mimetype="text/html", status=500)
-    return render_template("index.html")
+    return render_template("index.html", max_tags=tags.MAX_TAGS, tag_len=tags.MAX_LEN)
 
 
 @app.get("/tasks.html")

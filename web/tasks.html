@@ -14,33 +14,44 @@
       <details id="tagsFilter" class="task-filter">
         <summary><span>Tags</span><span class="filter-selected" hidden></span></summary>
         <div class="filter-options">
+          <label class="task-untagged"><input type="checkbox" id="taskUntagged">No tags</label>
           <input type="search" id="tagSearch" placeholder="Search tags" aria-label="Search tags" autocomplete="off">
           <div id="tagChoices" role="group" aria-label="Match any selected tag"></div>
           <div id="tagStatus" class="filter-status" role="status"></div>
         </div>
       </details>
+      {% for group, title in [("time", "Time"), ("extra", "Extra")] %}
       <div class="task-extra">
         <div class="task-extra-type">
-          <label for="extraType">Filter</label>
-          <select id="extraType" autocomplete="off">
-            <option value="">No extra filter</option>
+          <label for="{{ group }}Type">{{ title }} filter</label>
+          <select id="{{ group }}Type" autocomplete="off">
+            <option value="">No {{ group }} filter</option>
+            {% if group == "time" %}
             <option value="year">Year</option>
+            <option value="month">Month</option>
+            <option value="hour">Time of day</option>
+            {% else %}
             <option value="camera">Camera models</option>
             <option value="lens">Lenses</option>
-            <option value="focal">Focal lengths</option>
+            <option value="focal">Focal length</option>
+            <option value="focal35">Focal length (35 mm)</option>
             <option value="aperture">Aperture</option>
+            <option value="iso">ISO</option>
+            <option value="exposure">Shutter speed</option>
+            {% endif %}
           </select>
         </div>
-        <details id="extraFilter" class="task-filter" hidden>
-          <summary><span>Value</span><span class="filter-selected" hidden></span></summary>
+        <details id="{{ group }}Filter" class="task-filter" hidden>
+          <summary><span>Choose value</span><span class="filter-selected" hidden></span></summary>
           <div class="filter-options">
-            <input type="search" id="extraSearch" placeholder="Search options" aria-label="Search filter options" autocomplete="off" maxlength="200">
-            <div id="extraChoices" role="group" aria-label="Choose one filter option"></div>
-            <div id="extraStatus" class="filter-status" role="status"></div>
-            <button class="tool" id="extraMore" type="button" hidden>More</button>
+            <input type="search" id="{{ group }}Search" placeholder="Search options" aria-label="Search {{ group }} filter options" autocomplete="off" maxlength="200">
+            <div id="{{ group }}Choices" role="group" aria-label="Choose one {{ group }} filter option"></div>
+            <div id="{{ group }}Status" class="filter-status" role="status"></div>
+            <button class="tool" id="{{ group }}More" type="button" hidden>More</button>
           </div>
         </details>
       </div>
+      {% endfor %}
       <details id="centreFilter" class="task-filter sharpness-filter" data-key="sharp_center">
         <summary><span>Centre sharpness</span><span class="filter-selected" hidden></span></summary>
         <div class="filter-options">
@@ -55,9 +66,17 @@
           <label>To <output></output><input type="range" aria-label="Maximum edge sharpness"></label>
         </div>
       </details>
+      <details id="focusFilter" class="task-filter">
+        <summary><span>Focus</span><span class="filter-selected" hidden></span></summary>
+        <div class="filter-options" id="focusChoices" role="group" aria-label="Focus"></div>
+      </details>
       <details id="colorFilter" class="task-filter">
-        <summary><span>Colours</span><span class="filter-selected" hidden></span></summary>
+        <summary><span>Dominant colour</span><span class="filter-selected" hidden></span></summary>
         <div class="filter-options" id="colorChoices" role="group" aria-label="Dominant colour"></div>
+      </details>
+      <details id="colorCenterFilter" class="task-filter">
+        <summary><span>Centre colour</span><span class="filter-selected" hidden></span></summary>
+        <div class="filter-options" id="colorCenterChoices" role="group" aria-label="Centre colour"></div>
       </details>
       <details id="contrastFilter" class="task-filter">
         <summary><span>Contrast</span><span class="filter-selected" hidden></span></summary>
@@ -72,11 +91,36 @@
     <h2 id="taskActionsTitle">Tasks</h2>
     <div class="task-action-row">
       <label for="taskType">Task</label>
-      <select id="taskType"><option>Export file list</option></select>
+      <select id="taskType" autocomplete="off">
+        <option value="export">Export file list</option>
+        <option value="add">Add tags</option>
+        <option value="remove">Remove tags</option>
+      </select>
       <label class="raw-option"><input id="includeRaw" type="checkbox">Include paired RAW</label>
       <a class="tool task-download" id="downloadPaths" download aria-disabled="true">Download CSV</a>
     </div>
-    <p>Download the full paths of all matching photos for use in your operating system.</p>
+    <div id="taskTagControls" hidden>
+      <details id="taskTagMenu" class="task-filter">
+        <summary><span>Choose tag</span><span class="filter-selected" hidden></span></summary>
+        <div class="filter-options">
+          <div class="task-tag-input">
+            <input type="search" id="taskTagSearch" aria-describedby="taskTagRule" autocomplete="off">
+            <button type="button" class="tool" id="useTaskTag" hidden disabled>Use tag</button>
+          </div>
+          <div id="taskTagRule" class="filter-status" role="status"></div>
+          <div id="taskTagChoices"></div>
+          <div id="taskTagStatus" class="filter-status" role="status"></div>
+        </div>
+      </details>
+      <p id="taskTagPreview" role="status"></p>
+      <button class="tool task-download" id="runTagTask" type="button" disabled>Run task</button>
+    </div>
+    <div class="task-action-row" id="taskTagResult" hidden>
+      <span id="taskTagMessage" role="status"></span>
+      <button class="tool" id="undoTagTask" type="button" title="Undo the last tag task in this session" hidden>Undo</button>
+    </div>
+    <p id="taskTagError" role="alert" hidden></p>
+    <p id="taskExportHint">Download the full paths of all matching photos for use in your operating system.</p>
     <details class="task-help">
       <summary>Copying and deleting files from the list</summary>
       <p>Run these commands from the folder containing <code>photo-paths.csv</code> on a computer with access to its paths.</p>

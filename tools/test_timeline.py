@@ -173,6 +173,217 @@ class TimelineTests(unittest.TestCase):
                            {"sharp_center_min": [0, 1]}):
                 self.assertEqual(self.client.get(endpoint, query_string=bounds).status_code, 400)
 
+    def test_tasks_untagged_colour_focus_and_time_apply_to_every_action(self):
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.execute("UPDATE photos SET folder='chosen', color='red', color_share=.8, "
+                        "color_center='blue', color_center_share=.7, month=3, hour=0, iso=400, "
+                        "sharp_center=60, sharp_edge=15 WHERE id<=8")
+            con.execute("UPDATE photos SET color_center_share=.2 WHERE id=2")
+            con.execute("UPDATE photos SET color='blue' WHERE id=3")
+            con.execute("UPDATE photos SET sharp_center=5, sharp_edge=5 WHERE id=4")
+            con.execute("UPDATE photos SET sharp_center=10, sharp_edge=50 WHERE id=5")
+            con.execute("UPDATE photos SET sharp_edge=30 WHERE id=6")
+            con.execute("UPDATE photos SET sharp_edge=NULL WHERE id=7")
+            con.execute("UPDATE photos SET hour=23 WHERE id=8")
+        query = dict(folder="chosen", color="red", color_center="blue", focus="centre sharper",
+                     tag=app.NONE_KEY, time_type="hour", time_value="0", extra_type="iso", extra_value="250-500")
+        def ids(**changes):
+            return {item["id"] for item in self.get("/api/tasks/photos", **{**query, **changes})["items"]}
+        self.assertEqual(ids(), {1})
+        self.assertEqual(ids(tag=[app.NONE_KEY, "kids"], color_center=["mixed", "blue"]), {1, 2})
+        self.assertEqual(ids(tag="kids", focus="soft throughout"), {4})
+        self.assertEqual(ids(tag="море", focus=["edges sharper", "evenly sharp"]), {5, 6})
+        self.assertEqual(ids(time_value="23"), {8})
+        self.assertEqual(self.get("/api/tasks/folders", **query)["items"][0]["n"], 1)
+        self.assertEqual([x["id"] for x in self.get("/api/tasks/random", **query)["items"]], [1])
+        csv_paths = self.client.get("/api/tasks/export/paths", query_string=query).data.decode("utf-8-sig")
+        self.assertEqual(csv_paths.splitlines(), ["Path", "fixture/1.jpg"])
+        change = self.run_tag_task(**query, operation="add", target_tag="Selected")
+        self.assertEqual(change["changed"], 1)
+        self.assertFalse(ids())
+        self.assertEqual(ids(tag="selected"), {1})
+        self.assertEqual(self.client.post("/api/tasks/tags/undo", data={"token": change["token"]}).status_code, 200)
+        self.assertEqual(ids(), {1})
+
+    def test_tasks_time_and_extra_options_exclude_only_their_own_group(self):
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.executemany("UPDATE photos SET folder='timed', year=?, month=?, hour=?, iso=?, exposure=?, "
+                            "focal=?, focal35=? WHERE id=?", [
+                (2022, 1, 0, 125, .008, 15, 35, 1),
+                (2022, 1, 23, 250, .004, 35, 15, 2),
+                (2023, 12, 23, 125, .0167, 15, None, 3),
+                (None, None, None, None, None, None, None, 4),
+            ])
+        query = dict(folder="timed", time_type="month", time_value="1", extra_type="iso", extra_value="125-250")
+        def choices(field, **changes):
+            return self.get("/api/tasks/options", field=field, **{**query, **changes})["items"]
+        self.assertEqual([row["l"] for row in choices("month")], ["January", "December"])
+        self.assertEqual(choices("month", q="dec"), [{"k": "12", "l": "December", "n": 1}])
+        self.assertEqual([row["k"] for row in choices("year")], ["2023", "2022"])
+        self.assertEqual([row["l"] for row in choices("hour")], ["00:00", "23:00"])
+        self.assertEqual([row["k"] for row in choices("iso")], ["125-250", "250-500"])
+        self.assertEqual([row["k"] for row in choices("exposure")], ["0.004-0.008", "0.008-0.0167"])
+        cases = [
+            ("month", "1", "iso", "125-250", {1}),
+            ("month", "1", "exposure", "0.008-0.0167", {1}),
+            ("year", "2022", "focal", "15-21", {1}),
+            ("year", "2022", "focal35", "15-21", {2}),
+            ("hour", "23", "focal35", app.NONE_KEY, {3}),
+            ("year", app.NONE_KEY, "iso", app.NONE_KEY, {4}),
+        ]
+        for time_type, time_value, field, value, expected in cases:
+            scope = dict(folder="timed", time_type=time_type, time_value=time_value, extra_type=field,
+                         extra_value=value)
+            self.assertEqual({row["id"] for row in self.get("/api/tasks/photos", **scope)["items"]}, expected)
+            self.assertEqual(next(row["n"] for row in choices(field, **scope) if row["k"] == value), len(expected))
+        self.assertEqual(self.client.get("/api/timeline/options?field=iso").status_code, 400)
+        timeline = self.get("/api/timeline/day", day="2020-01-01", rating_mode="all",
+                            extra_type="focal", extra_value="15-21")
+        self.assertEqual({row["id"] for row in timeline["items"] if row["id"] <= 4}, {2})
+
+    def test_tasks_reject_invalid_new_filters_before_any_edits(self):
+        for query in [dict(time_type="hour", time_value="24"), dict(time_type="month", time_value="0"),
+                      dict(time_type="year", time_value="10000"), dict(time_value="0"), dict(time_type="iso"),
+                      dict(extra_type="iso", extra_value="125-251"), dict(extra_type="exposure", extra_value="bad"),
+                      dict(extra_type="focal35", extra_value="35"), dict(color_center="purple"), dict(focus="bad")]:
+            with self.subTest(query=query):
+                self.assertEqual(self.client.get("/api/tasks/photos", query_string=query).status_code, 400)
+                self.assertEqual(self.client.get("/api/tasks/tags", query_string={
+                    **query, "operation": "add", "target_tag": "new"}).status_code, 400)
+
+    def run_tag_task(self, **query):
+        preview = self.get("/api/tasks/tags", **query)
+        result = self.client.post("/api/tasks/tags", query_string=query, data={"revision": preview["revision"]})
+        self.assertEqual(result.status_code, 200, result.data[:200])
+        self.assertEqual(result.json["changed"], preview["changed"])
+        return result.json
+
+    def test_tasks_add_existing_tag_and_undo_only_new_assignments(self):
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.execute("UPDATE photos SET folder='chosen', sharp_center=60 WHERE id<=6")
+            con.execute("UPDATE photos SET missing=1 WHERE id=4")
+            con.execute("UPDATE photos SET raw_hidden=1 WHERE id=5")
+            con.execute("DELETE FROM photo_tags WHERE photo_id IN (5,6) AND tag='море'")
+            con.executemany("INSERT INTO photo_tags VALUES (2,?)", [(t,) for t in "abcd"])
+            con.executemany("INSERT INTO photo_tags VALUES (6,?)", [(t,) for t in "abc"])
+        query = dict(operation="add", target_tag="МОРЕ", folder="chosen", sharp_center_min=60,
+                     extra_type="year", extra_value="2020")
+        preview = self.get("/api/tasks/tags", **query)
+        self.assertEqual((preview["matched"], preview["changed"], preview["full"]), (4, 2, 1))
+        def assigned():
+            with closing(sqlite3.connect(self.path)) as con:
+                return [r[0] for r in con.execute("SELECT photo_id FROM photo_tags "
+                                                  "WHERE tag='море' AND photo_id<=7 ORDER BY photo_id")]
+        before = assigned()
+        result = self.run_tag_task(**query)
+        self.assertEqual(assigned(), sorted(before + [1, 6]))
+        self.assertEqual(preview["max_tags"], 5)
+        self.assertEqual(self.get("/api/tasks/photos", tag="море", folder="chosen")["total"], 3)
+        self.assertEqual(self.run_tag_task(**query)["changed"], 0)
+        token = {"token": result["token"]}
+        self.assertEqual(self.get("/api/tasks/filters")["undo"]["token"], token["token"])
+        other = app.app.test_client()
+        self.assertIsNone(other.get("/api/tasks/filters").json["undo"])
+        self.assertEqual(other.post("/api/tasks/tags/undo", data=token).status_code, 409)
+        self.client.post("/api/tags/1?tag=море&tag=keep")
+        self.assertEqual(self.client.post("/api/tasks/tags/undo", data=token).json["changed"], 2)
+        self.assertEqual(assigned(), before)
+        self.assertEqual(self.get("/api/tasks/photos", tag="keep")["total"], 1)
+        self.assertIsNone(self.get("/api/tasks/filters")["undo"])
+        self.assertEqual(self.client.post("/api/tasks/tags/undo", data=token).status_code, 409)
+
+    def test_five_tags_in_timeline_tasks_undo_and_csv(self):
+        names = ["a1", "b2", "c3", "d4", "e5"]
+        endpoint = "/api/timeline/day/tags"
+        query = dict(day="2020-01-02", rating_mode="all")
+        self.client.post("/api/tags/2001")
+        preview = self.get(endpoint, **query, add_tag=names)
+        self.assertEqual((preview["max_tags"], preview["conflicts"]), (5, 0))
+        saved = self.client.post(endpoint, query_string=query,
+                                 data={"add_tag": names, "revision": preview["revision"]})
+        self.assertEqual(saved.json["additions"], 5)
+        self.assertEqual(self.client.post("/api/tags/2001", query_string={"tag": names + ["f6"]}).status_code, 400)
+        result = self.run_tag_task(operation="remove", target_tag="e5", tag="a1")
+        self.assertEqual(self.get("/api/photos", tag="a1")["items"][0]["tags"], ",".join(names[:-1]))
+        self.assertEqual(self.client.post("/api/tasks/tags/undo", data={"token": result["token"]}).json["changed"], 1)
+        exported = self.client.get("/api/export?tag=e5").data.decode("utf-8-sig")
+        self.assertEqual(next(csv.DictReader(io.StringIO(exported), delimiter=";"))["Tags"], ",".join(names))
+        with patch.object(tags, "MAX_TAGS", 7):
+            self.assertIn("const TAG_MAX = 7;", self.client.get("/").get_data(as_text=True))
+            self.assertEqual(self.get("/api/tags")["max"], 7)
+
+    def test_tag_separators_in_search_filters_and_bulk_edits(self):
+        names = ["Море_Север-1", "Море-Север-1", "_Север-1"]
+        response = self.client.post("/api/tags/1", query_string={"tag": names})
+        self.assertEqual(response.json["tags"], [s.lower() for s in names])
+        self.assertEqual([item["tag"] for item in self.get("/api/tags", q="_СЕВЕР")["items"]],
+                         ["_север-1", "море_север-1"])
+        self.assertEqual(self.get("/api/tasks/photos", tag=names[0])["total"], 1)
+        query = dict(day="2020-01-01", rating_mode="all", tag=names[0], operation="remove")
+        endpoint = "/api/timeline/day/tags"
+        preview = self.get(endpoint, **query, remove_tag=names[0])
+        self.assertEqual(preview["matched"], 1)
+        saved = self.client.post(endpoint, query_string=query,
+                                 data={"remove_tag": names[0], "revision": preview["revision"]})
+        self.assertEqual(saved.json["removals"], 1)
+        self.assertEqual(self.get("/api/photos", tag=names[0])["total"], 0)
+        self.assertEqual(self.get("/api/photos", tag=names[1])["total"], 1)
+        result = self.run_tag_task(operation="add", target_tag=names[0], tag=names[1])
+        self.assertEqual(result["changed"], 1)
+        self.assertEqual(self.get("/api/photos", tag=names[0])["total"], 1)
+        self.assertEqual(self.client.post("/api/tags/1?tag=__NONE__").status_code, 400)
+        self.assertEqual(self.get("/api/photos", tag=app.NONE_KEY)["total"],
+                         sum(not r["tags"] for r in self.records if r["id"] != 1))
+
+    def test_tasks_create_first_tag_only_on_run_and_undo(self):
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.execute("DELETE FROM photo_tags")
+        query = dict(operation="add", target_tag="  МАИ\u03062026  ", extra_type="camera", extra_value="Camera 00")
+        for invalid in ("", "two words", "a" * (tags.MAX_LEN + 1), "bad!"):
+            bad = {**query, "target_tag": invalid}
+            for method in (self.client.get, self.client.post):
+                self.assertEqual(method("/api/tasks/tags", query_string=bad).status_code, 400)
+        preview = self.get("/api/tasks/tags", **query)
+        self.assertEqual(preview["tag"], "май2026")
+        self.assertEqual(self.get("/api/tags")["items"], [])
+        result = self.run_tag_task(**query)
+        count = self.get("/api/tasks/photos", extra_type="camera", extra_value="Camera 00")["total"]
+        self.assertGreater(count, 0)
+        self.assertEqual(self.get("/api/tags")["items"], [{"tag": "май2026", "n": count}])
+        self.assertEqual(self.run_tag_task(**{**query, "target_tag": "май2026"})["changed"], 0)
+        undo = self.client.post("/api/tasks/tags/undo", data={"token": result["token"]})
+        self.assertEqual(undo.json["changed"], count)
+        self.assertEqual(self.get("/api/tags")["items"], [])
+
+    def test_tasks_remove_filter_tag_across_pages_and_restore_last_occurrence(self):
+        query = dict(operation="remove", target_tag="kids", tag="kids")
+        count = self.get("/api/tasks/photos", tag="kids", limit=1)["total"]
+        self.assertGreater(count, 500)
+        result = self.run_tag_task(**query)
+        self.assertEqual(result["changed"], count)
+        self.assertEqual(self.get("/api/tasks/photos", tag="kids")["total"], 0)
+        restored = self.client.post("/api/tasks/tags/undo", data={"token": result["token"]})
+        self.assertEqual(restored.json["changed"], count)
+        self.assertEqual(self.get("/api/tasks/photos", tag="kids")["total"], count)
+
+    def test_tasks_invalid_or_stale_edits_and_conflicting_undo_are_atomic(self):
+        query = dict(operation="remove", target_tag="kids", tag="kids")
+        for invalid in [dict(operation="reset"), dict(target_tag="unknown"), dict(target_tag="!"),
+                        dict(rating="invalid"), dict(target_tag=["kids", "other"])]:
+            self.assertEqual(self.client.get("/api/tasks/tags", query_string={**query, **invalid}).status_code, 400)
+        preview = self.get("/api/tasks/tags", **query)
+        self.client.post("/api/tags/1?tag=other")
+        stale = self.client.post("/api/tasks/tags", query_string=query, data={"revision": preview["revision"]})
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(self.get("/api/tasks/tags", **query)["changed"], preview["changed"])
+        old = self.run_tag_task(operation="add", target_tag="other", tag="kids")
+        result = self.run_tag_task(**query)
+        self.assertEqual(self.client.post("/api/tasks/tags/undo", data={"token": old["token"]}).status_code, 409)
+        self.client.post("/api/tags/2?tag=a&tag=b&tag=c&tag=d&tag=e")
+        undo = self.client.post("/api/tasks/tags/undo", data={"token": result["token"]})
+        self.assertEqual(undo.status_code, 409)
+        self.assertEqual(self.get("/api/tasks/photos", tag="kids")["total"], 0)
+
     def test_tasks_numeric_sharpness_bounds_include_zero_and_one_hundred(self):
         with closing(sqlite3.connect(self.path)) as con, con:
             con.executemany("UPDATE photos SET camera='Sharpness limits', sharp_center=? WHERE id=?",
@@ -628,6 +839,32 @@ class TimelineTests(unittest.TestCase):
         b = self.get("/api/timeline/photos", tag="и\u0306", seed="fixed")
         self.assertEqual(a, b)
 
+    def test_flow_selection_covers_all_days_and_limits_after_filters(self):
+        endpoint = "/api/timeline/flow/ids"
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.execute("UPDATE photos SET taken=NULL WHERE id=2")
+            con.execute("UPDATE photos SET taken='2020-02-30 12:00:00' WHERE id=3")
+        self.assertCountEqual(self.get(endpoint)["ids"], [r["id"] for r in self.records if r["id"] not in (2, 3)])
+        for options in (dict(rating_mode="all", unrated=1), dict(rating_mode="good", unrated=0, tag="kids"),
+                        dict(rating_mode="great", unrated=1, extra_type="camera", extra_value="Camera 01")):
+            query = dict(seed="flow", **options)
+            days = self.get("/api/timeline/photos", **query)["days"]
+            highlights = [p["id"] for day in days for p in day["items"]]
+            self.assertCountEqual(self.get(endpoint, daily=1, **query)["ids"], highlights)
+            self.assertEqual(len(self.get(endpoint, daily=0, **query)["ids"]), sum(day["total"] for day in days))
+        self.assertEqual(self.get(endpoint, tag="absent")["ids"], [])
+        self.assertEqual(self.client.get(endpoint, query_string={"daily": 2}).status_code, 400)
+
+    def test_flow_batches_preserve_request_order_and_recheck_filters(self):
+        endpoint = "/api/timeline/flow/photos"
+        ids = [2003, 10, 2001, 2002, 1]
+        items = self.get(endpoint, id=ids)["items"]
+        self.assertEqual([it["id"] for it in items], ids)
+        self.assertTrue(all("thumb_version" in it and "path" in it for it in items))
+        self.assertEqual([it["id"] for it in self.get(endpoint, id=ids, tag="other")["items"]], [2003])
+        for invalid in ([], ["bad"], [-1], [2**63], list(range(1, 66))):
+            self.assertEqual(self.client.get(endpoint, query_string={"id": invalid}).status_code, 400)
+
     def test_portfolio_candidates_keep_highlight_priority_filters_and_bounds(self):
         query = dict(day="2020-01-03", rating_mode="all", unrated=1, tag="kids", seed="portfolio")
         expected = [r["id"] for r in self.expected(query["day"], "all", True, ["kids"], "portfolio")]
@@ -1066,10 +1303,11 @@ class TimelineTests(unittest.TestCase):
         query = dict(day="2020-01-01", rating_mode="all", unrated=1)
         with closing(sqlite3.connect(self.path)) as con:
             before = set(con.execute("SELECT photo_id,tag FROM photo_tags"))
-        preview = self.get(endpoint, **query, add_tag=["first", "second"])
+        additions = ["first", "second", "third", "fourth"]
+        preview = self.get(endpoint, **query, add_tag=additions)
         self.assertGreater(preview["conflicts"], 0)
         response = self.client.post(endpoint, query_string=query,
-                                    data={"add_tag": ["first", "second"], "revision": preview["revision"]})
+                                    data={"add_tag": additions, "revision": preview["revision"]})
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.json["reason"], "capacity")
         with closing(sqlite3.connect(self.path)) as con:
@@ -1093,7 +1331,7 @@ class TimelineTests(unittest.TestCase):
             self.assertEqual(con.execute("SELECT revision FROM db_state WHERE id=1").fetchone()[0], preview["revision"])
         for data in ({}, {"add_tag": "bad tag", "revision": 0}, {"add_tag": "ok"},
                      {"add_tag": "ok", "revision": "invalid"},
-                     {"add_tag": ["one", "two", "three", "four"], "revision": 0}):
+                     {"add_tag": ["one", "two", "three", "four", "five", "six"], "revision": 0}):
             self.assertEqual(self.client.post(endpoint, query_string=query, data=data).status_code, 400)
         self.assertEqual(self.client.get(endpoint, query_string={"day": "invalid"}).status_code, 400)
         self.assertEqual(self.client.get(endpoint, query_string={**query, "extra_type": "path"}).status_code, 400)

@@ -9,6 +9,7 @@
 .task-filters{display:flex;flex-direction:column;gap:6px}
 .task-extra-type,.task-action-row,.raw-option{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .task-extra{display:grid;gap:6px}
+.task-extra-type label{min-width:5.5rem}
 .task-extra-type select{flex:1;min-width:0}
 .task-filters > .tool,.task-filters > .chip{align-self:flex-start}
 #taskFolderFilter{text-align:left;overflow-wrap:anywhere;max-width:100%}
@@ -31,6 +32,7 @@
   cursor:pointer;overflow-wrap:anywhere}
 .filter-options input[type="search"]{width:100%;background:var(--ground);margin-bottom:6px}
 .filter-options input[type="checkbox"],.raw-option input{accent-color:var(--safelight)}
+.task-untagged{margin-bottom:6px;border-bottom:1px solid var(--line)}
 .filter-options .task-swatch{width:14px;height:14px;flex:none;border:1px solid var(--emulsion);border-radius:2px}
 .filter-options .task-choice{width:100%;text-align:left;border-radius:3px;display:block}
 .filter-options label:hover,.task-choice:hover{background:var(--frame)}
@@ -41,7 +43,16 @@
 .task-actions p{font-size:13px;line-height:1.5;color:var(--muted);margin:8px 0}
 .task-action-row .raw-option{color:var(--paper);margin:0 5px}
 .task-download{display:inline-block;text-decoration:none;border-color:var(--safelight);color:var(--safelight)}
-.task-download[aria-disabled="true"]{opacity:.5;cursor:default}
+.task-download[aria-disabled="true"],.task-actions button:disabled{opacity:.5;cursor:default}
+#taskTagControls,#taskTagResult{margin-top:12px}
+#taskTagMenu .filter-options{max-height:min(30dvh,220px)}
+.task-tag-input{display:flex;gap:6px;margin-bottom:6px}
+.task-tag-input input[type="search"]{flex:1;min-width:0;margin:0}
+#useTaskTag,#taskTagRule{color:var(--safelight)}
+#taskTagResult{padding:10px 12px;background:var(--panel);border-left:2px solid var(--safelight)}
+#taskTagMessage{flex:1 1 11rem;overflow-wrap:anywhere}
+#undoTagTask{color:var(--paper)}
+#taskTagError{color:var(--safelight)}
 .task-help>summary{cursor:pointer;width:fit-content}
 .task-examples{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr));gap:12px}
 .task-examples section{min-width:0;padding:12px;background:var(--panel);border:1px solid var(--line);border-radius:4px}
